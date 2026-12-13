@@ -116,11 +116,18 @@ When `account_creation_invite_only` is `true`, new users must register with a va
    - Player & Admin login
    - Tournaments: Commander, Draft, Constructed
    - WotC recommended Swiss round counts (override allowed)
-   - Swiss pairing (avoid rematches, handle byes)
+   - Swiss pairing with rematch checks and earned opening byes
+   - Cube owner seating at table 1 and optional automatic bye exemption
+   - Administrator-enabled linked seating using private tournament codes
+   - League completion and reopening, venue removal, API key revocation and blacklist search
    - Match reporting with game wins (for GW%)
    - Standings with tiebreakers: OMW%, GW%, OGW%
    - Cut to Top 8 / Top 4
    - Builtin admin = admin@example.com, admin123
+
+## Tournament operations
+
+See the [site guide](documentation/SITE_GUIDE.md), [pairing rules](documentation/PAIRING_ALGORITHMS.md) and [permission defaults](documentation/permissions.schema.json). At startup Walter adds the new MySQL columns and updates missing permissions on built-in roles. Explicit role settings are retained. Assign the owner when editing existing cube events. The tests use separate MySQL databases as configured in `tests/conftest.py`. Run `pytest tests/test_tournament_operations.py` to verify the tournament and administration workflows.
 
 ## Notes
    - Default secret key is set for dev; change FLASK_SECRET in production.

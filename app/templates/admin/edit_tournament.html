@@ -22,12 +22,7 @@
         <td>X-point Value</td>
         <td><input type="number" name="old_school_point_value" min="1" value="{{ request.form.get('old_school_point_value', t.old_school_point_value or '') }}"><p class="form-help">Required for Old School - X-point.</p></td>
       </tr>
-      <tr class="cube-row">
-        <td>Cube Draft</td>
-        <td>
-          <label><input type="checkbox" name="is_cube" value="1"{% if t.is_cube %} checked{% endif %}> Mark this draft as a cube event</label>
-        </td>
-      </tr>
+      {% include 'admin/_cube_settings.html' %}
       {% set form_structure = request.form.get('structure') %}
       {% if not form_structure %}
         {% if (t.pairing_type or 'swiss').lower() == 'round_robin' %}

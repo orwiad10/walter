@@ -49,6 +49,12 @@
           <div class="venue-workspace-actions">
             <a class="btn secondary" href="{{ url_for('venue_detail', venue_id=venue.id) }}">Open Venue</a>
             {% if can_manage_venues %}<a class="btn secondary" href="{{ url_for('lost_and_found', venue_id=venue.id) }}">Lost &amp; Found</a>{% endif %}
+            {% if current_user.has_permission('venues.delete', 'venue', venue.id) %}
+            <form method="post" action="{{ url_for('delete_venue', venue_id=venue.id) }}"
+                  onsubmit="return confirm('Remove this venue and its staff assignments? Tournaments, profiles and lost and found records will be detached.');">
+              <button class="btn danger" type="submit">Remove venue</button>
+            </form>
+            {% endif %}
           </div>
         </td>{% if can_manage_venues %}<td><button form="venue-form-{{ venue.id }}" class="btn" type="submit">Save</button></td>{% endif %}
       </tr>

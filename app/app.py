@@ -11,6 +11,7 @@ from flask import (
     send_file,
     Response,
     jsonify,
+    make_response,
 )
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (
@@ -336,6 +337,12 @@ def create_app():
                 db.session.execute(text("ALTER TABLE tournament ADD COLUMN rules_enforcement_level VARCHAR(20)"))
                 db.session.execute(text("UPDATE tournament SET rules_enforcement_level='None' WHERE rules_enforcement_level IS NULL"))
                 db.session.commit()
+            if 'cube_owner_id' not in columns:
+                db.session.execute(text('ALTER TABLE tournament ADD COLUMN cube_owner_id INTEGER, '
+                                        'ADD FOREIGN KEY (cube_owner_id) REFERENCES user(id) ON DELETE SET NULL'))
+            if 'cube_owner_bye_exempt' not in columns:
+                db.session.execute(text('ALTER TABLE tournament ADD COLUMN cube_owner_bye_exempt BOOLEAN NOT NULL DEFAULT 0'))
+            db.session.commit()
             if 'is_cube' not in columns:
                 db.session.execute(text('ALTER TABLE tournament ADD COLUMN is_cube BOOLEAN DEFAULT 0'))
                 db.session.execute(text('UPDATE tournament SET is_cube=0 WHERE is_cube IS NULL'))
@@ -384,6 +391,16 @@ def create_app():
             if 'old_school_point_value' not in columns:
                 db.session.execute(text('ALTER TABLE tournament ADD COLUMN old_school_point_value INTEGER'))
                 db.session.commit()
+        if 'tournament_player' in table_names:
+            columns = {c['name'] for c in inspector.get_columns('tournament_player')}
+            if 'seating_code' not in columns:
+                db.session.execute(text('ALTER TABLE tournament_player ADD COLUMN seating_code VARCHAR(6), '
+                                        'ADD UNIQUE _tournament_seating_code_uc (tournament_id, seating_code)'))
+            if 'linked_player_id' not in columns:
+                db.session.execute(text('ALTER TABLE tournament_player ADD COLUMN linked_player_id INTEGER'))
+            if 'granted_byes' not in columns:
+                db.session.execute(text('ALTER TABLE tournament_player ADD COLUMN granted_byes INTEGER NOT NULL DEFAULT 0'))
+            db.session.commit()
         if 'user' in table_names:
             columns = [c['name'] for c in inspector.get_columns('user')]
             if 'break_end' not in columns:
@@ -611,6 +628,7 @@ def create_app():
                     db.session.execute(text('UPDATE league SET is_cube_league=0 WHERE is_cube_league IS NULL'))
                     db.session.commit()
                 league_column_defaults = {
+                    'completed_at': 'DATETIME',
                     'scoring_system': "VARCHAR(20) DEFAULT 'personal_best'",
                     'scoring_percentage': 'INTEGER DEFAULT 75',
                     'glicko_enabled': 'BOOLEAN DEFAULT 0',
@@ -702,7 +720,8 @@ def create_app():
         all_permission_keys,
         utc_now,
     )
-    from .pairing import (pair_round, recommended_rounds, compute_standings, player_points,
+    from .pairing import (pair_round, swiss_rounds, supports_grants, create_round_matches,
+                          compute_standings, player_points,
                           draft_seating_tables, seeded_cut_pairs, seeded_cut_pods, reroll_pairing_randomness,
                           create_manual_pairings, elimination_pairing_order, pairing_order_from_standings,
                           have_played)
@@ -747,6 +766,8 @@ def create_app():
         # Standalone tournaments do not share a physical table pool. Venue
         # tournaments, however, must use the first contiguous block that is
         # not reserved by another active tournament at that venue.
+        if getattr(tournament, 'is_cube', False) and tournament.cube_owner_id:
+            return 1
         if not getattr(tournament, 'venue_id', None):
             return 1
         _, _, tables_needed, _ = compute_table_allocation(tournament)
@@ -2102,6 +2123,7 @@ def create_app():
             'id': league.id, 'name': league.name,
             'start_date': league.start_date.isoformat() if league.start_date else None,
             'end_date': league.end_date.isoformat() if league.end_date else None,
+            'completed_at': league.completed_at.isoformat() if league.completed_at else None,
             'is_cube_league': bool(league.is_cube_league),
             'scoring_system': league.scoring_system,
             'scoring_percentage': league.scoring_percentage,
@@ -2403,6 +2425,8 @@ def create_app():
             _api_log('users.update', 'success', f'user_id={user.id}; api_user_id={api_user.id}')
         elif request.method == 'DELETE':
             deleted_id = user.id
+            for entry in user.tournament_entries:
+                clear_seating(entry)
             db.session.delete(user)
             db.session.commit()
             _api_log('users.delete', 'success', f'user_id={deleted_id}; api_user_id={api_user.id}')
@@ -2588,6 +2612,8 @@ def create_app():
         next_round = db.session.query(Round).filter(Round.tournament_id == tournament.id, Round.number > round_obj.number).first()
         if next_round:
             return _json_error('cannot modify result after next round has been paired', 409)
+        if not match.player2_id:
+            return _json_error('byes are automatically scored', 409)
         if tournament.format.lower() == 'commander':
             return _json_error('Commander pairing reports are not supported from Discord yet', 400)
         try:
@@ -2623,7 +2649,7 @@ def create_app():
         return {
             'id': play_date.id,
             'play_date': play_date.play_date.isoformat(),
-            'is_active': bool(play_date.is_active),
+            'is_active': bool(play_date.is_active and not play_date.league.completed_at),
             'available_cube_count': len(play_date.available_cubes),
         }
 
@@ -2662,7 +2688,7 @@ def create_app():
         }
         return {
             'league': league_payload(league),
-            'play_date': {'id': play_date.id, 'play_date': play_date.play_date.isoformat(), 'is_active': bool(play_date.is_active)},
+            'play_date': {'id': play_date.id, 'play_date': play_date.play_date.isoformat(), 'is_active': bool(play_date.is_active and not play_date.league.completed_at)},
             'cubes': [
                 {
                     'id': link.cube.id,
@@ -2722,6 +2748,8 @@ def create_app():
         play_date = db.session.get(LeaguePlayDate, int(play_date_id))
         if not league or not league.is_cube_league or not play_date or play_date.league_id != league.id:
             return _json_error('cube vote not found', 404)
+        if league.completed_at:
+            return _json_error('league is complete', 409)
         if not db.session.query(LeaguePlayer).filter_by(league_id=league.id, user_id=user.id).first():
             return _json_error('only a member of this league can post its cube poll from Discord', 403)
         poll = db.session.query(LeagueCubeDiscordPoll).filter_by(message_id=message_id).first()
@@ -2753,6 +2781,8 @@ def create_app():
         cube_id = int(cube_id)
         if not league or not league.is_cube_league or not play_date or play_date.league_id != league.id:
             return _json_error('cube vote not found', 404)
+        if league.completed_at:
+            return _json_error('league is complete', 409)
         if not db.session.query(LeaguePlayer).filter_by(league_id=league.id, user_id=user.id).first():
             return _json_error('only a member of this league can vote from Discord', 403)
         if cube_id not in {link.cube_id for link in play_date.available_cubes}:
@@ -2784,6 +2814,8 @@ def create_app():
             return _json_error('not found', 404)
         if request.method == 'PATCH':
             data = request.get_json(silent=True) or {}
+            if league.completed_at:
+                return _json_error('league is complete', 409)
             if 'name' in data and data['name']:
                 league.name = str(data['name']).strip()
             if 'is_cube_league' in data:
@@ -3493,7 +3525,7 @@ def create_app():
         """Estimate tournament end time based on start time and timers."""
         if not t.start_time:
             return None
-        rounds = t.rounds_override or recommended_rounds(len(t.players))
+        rounds = t.rounds_override or swiss_rounds(t.players)
         total = (t.draft_time or 0) + (t.deck_build_time or 0) + rounds * (t.round_length or 50)
         if t.cut != 'none':
             total += (t.round_length or 50)
@@ -3638,6 +3670,7 @@ def create_app():
                     'start_date': iso_date(l.start_date),
                     'end_date': iso_date(l.end_date),
                     'created_at': iso_datetime(l.created_at),
+                    'completed_at': iso_datetime(l.completed_at),
                     'is_cube_league': bool(l.is_cube_league),
                 }
                 for l in leagues
@@ -3697,6 +3730,8 @@ def create_app():
                     'pairing_type': t.pairing_type,
                     'pairing_options': json_loads_safe(t.pairing_options, {}) if t.pairing_options else None,
                     'rules_enforcement_level': t.rules_enforcement_level,
+                    'cube_owner_id': t.cube_owner_id,
+                    'cube_owner_bye_exempt': bool(t.cube_owner_bye_exempt),
                     'is_cube': bool(t.is_cube),
                     'rounds_override': t.rounds_override,
                     'start_table_number': t.start_table_number,
@@ -3735,6 +3770,9 @@ def create_app():
                     'game_wins': p.game_wins,
                     'game_losses': p.game_losses,
                     'game_draws': p.game_draws,
+                    'granted_byes': p.granted_byes,
+                    'linked_player_id': p.linked_player_id,
+                    'seating_enabled': bool(p.seating_code or p.linked_player_id),
                     'dropped': bool(p.dropped),
                 }
                 for p in players
@@ -3975,6 +4013,7 @@ def create_app():
                 league.start_date = parse_iso_date(item.get('start_date'))
                 league.end_date = parse_iso_date(item.get('end_date'))
                 league.created_at = parse_iso_datetime(item.get('created_at')) or league.created_at
+                league.completed_at = parse_iso_datetime(item.get('completed_at'))
                 league.is_cube_league = bool(item.get('is_cube_league'))
                 counts['leagues'] += 1
             league_map[item.get('id')] = league
@@ -4044,6 +4083,7 @@ def create_app():
                 counts['artists'] += 1
         db.session.flush()
 
+        restored_pairing_states = []
         for item in payload.get('tournaments', []):
             guid = (item.get('guid') or '').strip() or None
             tournament = db.session.query(Tournament).filter_by(guid=guid).first() if guid else None
@@ -4061,8 +4101,12 @@ def create_app():
                 tournament.cut = item.get('cut') or tournament.cut
                 tournament.pairing_type = item.get('pairing_type') or tournament.pairing_type
                 pairing_options = item.get('pairing_options')
-                tournament.pairing_options = json.dumps(pairing_options) if pairing_options is not None else None
+                tournament.pairing_options = None
+                if isinstance(pairing_options, dict):
+                    restored_pairing_states.append((tournament, pairing_options))
                 tournament.rules_enforcement_level = item.get('rules_enforcement_level') or tournament.rules_enforcement_level
+                tournament.cube_owner = user_map.get(item.get('cube_owner_id'))
+                tournament.cube_owner_bye_exempt = bool(item.get('cube_owner_bye_exempt'))
                 tournament.is_cube = bool(item.get('is_cube'))
                 tournament.rounds_override = item.get('rounds_override')
                 tournament.start_table_number = item.get('start_table_number') or 1
@@ -4095,6 +4139,7 @@ def create_app():
             tournament_map[item.get('id')] = tournament
         db.session.flush()
 
+        seating_restore = {}
         for item in payload.get('tournament_players', []):
             tournament = tournament_map.get(item.get('tournament_id'))
             user = user_map.get(item.get('user_id'))
@@ -4110,9 +4155,24 @@ def create_app():
                 player.game_wins = item.get('game_wins') or 0
                 player.game_losses = item.get('game_losses') or 0
                 player.game_draws = item.get('game_draws') or 0
+                player.granted_byes = min(3, max(0, int(item.get('granted_byes') or 0)))
+                seating_restore[item.get('id')] = item
                 player.dropped = bool(item.get('dropped'))
                 counts['players'] += 1
             player_map[item.get('id')] = player
+        db.session.flush()
+
+        # Remap restored pairs to local entry IDs. Never export reusable seating codes.
+        for old_id, item in seating_restore.items():
+            player = player_map[old_id]
+            peer_id = item.get('linked_player_id')
+            peer = player_map.get(peer_id)
+            player.seating_code = player.linked_player_id = None
+            if (peer and peer != player and peer.tournament_id == player.tournament_id
+                    and seating_restore.get(peer_id, {}).get('linked_player_id') == old_id):
+                player.linked_player_id = peer.id
+            elif item.get('seating_enabled'):
+                player.seating_code = new_seating_code(player.tournament_id)
         db.session.flush()
 
         for item in payload.get('registration_invites', []):
@@ -4207,6 +4267,22 @@ def create_app():
                 counts['rounds'] += 1
             round_map[item.get('id')] = round_obj
         db.session.flush()
+
+        # The backup's player and round IDs may already belong to other
+        # events on this server. Keep saved choices local to this event.
+        for tournament, state in restored_pairing_states:
+            def local_ids(ids):
+                return [player_map[pid].id for pid in ids
+                        if pid in player_map and player_map[pid].tournament_id == tournament.id]
+
+            if 'draft_seating' in state:
+                state['draft_seating'] = [local_ids(pod) for pod in state['draft_seating']]
+            if 'round_robin_order' in state:
+                state['round_robin_order'] = local_ids(state['round_robin_order'])
+            pending = round_map.get(state.pop('manual_pairing_round_id', None))
+            if pending and pending.tournament_id == tournament.id:
+                state['manual_pairing_round_id'] = pending.id
+            tournament.pairing_options = json.dumps(state)
 
         for item in payload.get('matches', []):
             round_obj = round_map.get(item.get('round_id'))
@@ -4389,15 +4465,39 @@ def create_app():
             return structure, 'round_robin'
         return structure, 'swiss'
 
+    def can_manage_cube(t=None):
+        if not current_user.has_permission('users.search'):
+            return False
+        if t and t.cube_owner and t.cube_owner.hidden and not current_user.has_permission('users.view_hidden'):
+            return False
+        if t and current_user.has_scope('tournament', t.id):
+            return current_user.has_permission('tournaments.manage_cube_owner', 'tournament', t.id)
+        return current_user.has_permission('tournaments.manage_cube_owner')
+
+    def cube_settings(is_cube, t=None):
+        raw_id = request.form.get('cube_owner_id', '')
+        exempt = request.form.get('cube_owner_bye_exempt') == '1'
+        if not can_manage_cube(t):
+            if raw_id or exempt or (t and t.cube_owner_id and not is_cube):
+                abort(403)
+            return (t.cube_owner_id, t.cube_owner_bye_exempt) if t else (None, False)
+        if not is_cube or (not raw_id and not exempt and not request.form.get('cube_owner_search', '').strip()):
+            return None, False
+        owner = db.session.get(User, int(raw_id)) if re.fullmatch('[0-9]{1,10}', raw_id) else None
+        if not owner or (owner.hidden and not current_user.has_permission('users.view_hidden')):
+            raise ValueError('Select a valid cube owner to reserve table 1 or enable bye exemption.')
+        return owner.id, exempt
+
     @app.route('/admin/tournaments/new', methods=['GET','POST'])
     def new_tournament():
         require_permission('tournaments.manage')
-        leagues = db.session.query(League).order_by(League.name).all()
+        leagues = db.session.query(League).filter_by(completed_at=None).order_by(League.name).all()
         venues = db.session.query(Venue).order_by(Venue.name).all()
         template_context = {
             'leagues': leagues,
             'venues': venues,
             'formats': TOURNAMENT_FORMATS,
+            'can_manage_cube': can_manage_cube(),
             'suggested_start_table_number': 1,
             'table_reservations': table_reservations(),
         }
@@ -4449,6 +4549,11 @@ def create_app():
             if player_cap < 1:
                 flash('Player cap must be at least 1.', 'error')
                 return render_template('admin/new_tournament.html', **template_context)
+            try:
+                owner_id, exempt = cube_settings(is_cube)
+            except ValueError as exc:
+                flash(str(exc), 'error')
+                return render_template('admin/new_tournament.html', **template_context)
             name = format_tournament_name(fmt, start_time, provided_name)
             t = Tournament(name=name, format=fmt, cut=cut, structure=structure,
                            pairing_type=pairing_type,
@@ -4458,12 +4563,15 @@ def create_app():
                            deck_build_time=int(deck_build_time) if deck_build_time else None,
                            start_time=start_time,
                             rules_enforcement_level=rel,
-                           is_cube=is_cube,
+                           is_cube=is_cube, cube_owner_id=owner_id, cube_owner_bye_exempt=exempt,
                            old_school_point_value=old_school_point_value,
                            join_requires_approval=join_requires_approval,
                            player_cap=player_cap)
             league_id = request.form.get('league_id')
             if league_id:
+                if not any(str(league.id) == league_id for league in leagues):
+                    flash('Select an open league.', 'error')
+                    return render_template('admin/new_tournament.html', **template_context)
                 t.league_id = int(league_id)
             venue_id = request.form.get('venue_id')
             if venue_id:
@@ -4511,6 +4619,7 @@ def create_app():
             't': t,
             'venues': venues,
             'formats': TOURNAMENT_FORMATS,
+            'can_manage_cube': can_manage_cube(t),
             'provided_name': extract_provided_tournament_name(t.name),
             'suggested_start_table_number': suggested_start_table_number,
             'table_reservations': table_reservations(t.id),
@@ -4568,6 +4677,19 @@ def create_app():
             else:
                 start_table_number = None
 
+            is_cube = is_cube and new_format == 'Draft'
+            try:
+                owner_id, exempt = cube_settings(is_cube, t)
+            except ValueError as exc:
+                flash(str(exc), 'error')
+                return render_template('admin/edit_tournament.html', **template_context)
+            if owner_id:
+                start_table_number = 1
+            if (new_format == 'Commander' or new_structure != 'swiss' or new_pairing_type != 'swiss') and any(
+                    p.granted_byes for p in t.players):
+                flash('Remove granted byes before switching away from two-player Swiss.', 'error')
+                return render_template('admin/edit_tournament.html', **template_context)
+
             class _Preview:
                 pass
 
@@ -4590,11 +4712,11 @@ def create_app():
                 return render_template('admin/edit_tournament.html', **template_context)
 
             t.name = format_tournament_name(new_format, start_time, provided_name)
+            if t.format != new_format or t.pairing_type != new_pairing_type:
+                t.pairing_options = None
             t.format = new_format
             t.structure = new_structure
             t.pairing_type = new_pairing_type
-            if new_pairing_type != 'round_robin':
-                t.pairing_options = None
             t.cut = new_cut
             t.commander_points = commander_points
             t.round_length = round_length
@@ -4602,7 +4724,9 @@ def create_app():
             t.draft_time = int(draft_time) if draft_time else None
             t.deck_build_time = int(deck_build_time) if deck_build_time else None
             t.rules_enforcement_level = rel
-            t.is_cube = is_cube if t.format == 'Draft' else False
+            t.is_cube = is_cube
+            t.cube_owner_id = owner_id
+            t.cube_owner_bye_exempt = exempt
             t.old_school_point_value = old_school_point_value
             t.join_requires_approval = join_requires_approval
             t.player_cap = player_cap
@@ -4665,6 +4789,28 @@ def create_app():
             db.session.commit()
             log_site('venue_update', 'success', f'venue_id={venue.id}')
             flash('Venue updated.', 'success')
+        return redirect(url_for('venue_management'))
+
+    @app.post('/admin/venues/<int:venue_id>/delete')
+    @login_required
+    def delete_venue(venue_id):
+        venue = db.session.get(Venue, venue_id)
+        if not venue:
+            abort(404)
+        if not current_user.has_permission('venues.delete', 'venue', venue_id):
+            abort(403)
+        # Preserve independent records, including media stored on another bind.
+        for tournament in list(venue.tournaments):
+            tournament.venue = None
+        venue.vendors.clear()
+        venue.artists.clear()
+        db.session.query(LostFoundItem).filter_by(venue_id=venue_id).update({'venue_id': None})
+        for model in (ScopeAssignment, ScopedRoleAssignment, PermissionGrant):
+            db.session.query(model).filter_by(scope_type='venue', scope_id=venue_id).delete()
+        db.session.delete(venue)
+        db.session.commit()
+        log_site('venue_delete', 'success', f'venue_id={venue_id}')
+        flash('Venue removed. Its tournaments and profiles were kept.', 'success')
         return redirect(url_for('venue_management'))
 
     def _get_visible_venue_or_404(venue_id):
@@ -4798,6 +4944,13 @@ def create_app():
                 continue
             previous_venue_id = tournament.venue_id
             tournament.venue_id = venue.id
+            if not tournament_is_complete(tournament) and tournament.is_cube and tournament.cube_owner_id:
+                errors, *_ = validate_table_assignment(tournament, start_number=1)
+                if errors:
+                    db.session.rollback()
+                    flash(errors[0], 'error')
+                    return redirect(url_for('venue_detail', venue_id=venue_id))
+                tournament.start_table_number = 1
             moved_tournament_ids.append(tournament.id)
             app.logger.info(
                 'Venue bulk add staged: user_id=%s tournament_id=%s previous_venue_id=%s new_venue_id=%s',
@@ -5289,6 +5442,17 @@ def create_app():
         ).all()
         if request.method == 'POST':
             action = request.form.get('action')
+            if action in ('complete', 'reopen'):
+                if not current_user.has_permission('leagues.complete', 'league', league.id):
+                    abort(403)
+                league.completed_at = (league.completed_at or utc_now()) if action == 'complete' else None
+                db.session.commit()
+                log_site(f'league_{action}', 'success', f'league_id={league.id}')
+                flash('League marked complete.' if league.completed_at else 'League reopened.', 'success')
+                return redirect(url_for('league_detail', league_id=league.id))
+            if league.completed_at:
+                flash('Reopen this league before editing it.', 'error')
+                return redirect(url_for('league_detail', league_id=league.id))
             if action == 'add_players':
                 added = 0
                 for user_id in request.form.getlist('player_ids'):
@@ -5480,7 +5644,7 @@ def create_app():
             abort(404)
         if not require_league_member_or_manager(league):
             abort(403)
-        can_manage = current_user.has_permission('tournaments.manage')
+        can_manage = not league.completed_at and current_user.has_permission('tournaments.manage')
         if request.method == 'POST':
             if not can_manage:
                 abort(403)
@@ -5514,6 +5678,9 @@ def create_app():
         if not require_league_member_or_manager(league):
             abort(403)
         if request.method == 'POST':
+            if league.completed_at:
+                flash('Voting is closed for this completed league.', 'error')
+                return redirect(url_for('view_league', league_id=league.id))
             if request.form.get('action') in {'add_owned_cube', 'add_owned_cubes', 'remove_owned_cubes'}:
                 action = request.form.get('action')
                 is_add = action in {'add_owned_cube', 'add_owned_cubes'}
@@ -5976,22 +6143,45 @@ def create_app():
     def admin_ip_blacklist():
         require_permission('admin.ip_blacklist')
         log_site('view_ip_blacklist', 'success')
-        ips = db.session.query(BlacklistedIP).order_by(BlacklistedIP.created_at.desc()).all()
-        fingerprints = db.session.query(BlacklistedFingerprint).order_by(BlacklistedFingerprint.created_at.desc()).all()
-        return render_template('admin/ip_blacklist.html', ips=ips, fingerprints=fingerprints)
+        q = request.args.get('q', '').strip()
+        ips = db.session.query(BlacklistedIP)
+        fingerprints = db.session.query(BlacklistedFingerprint)
+        if q:
+            ips = ips.filter(BlacklistedIP.ip_address.contains(q, autoescape=True))
+            fingerprints = fingerprints.filter(BlacklistedFingerprint.source_ip.contains(q, autoescape=True))
+        return render_template('admin/ip_blacklist.html', q=q,
+                               ips=ips.order_by(BlacklistedIP.created_at.desc()).all(),
+                               fingerprints=fingerprints.order_by(BlacklistedFingerprint.created_at.desc()).all())
 
-    @app.route('/admin/security/ip-blacklist/<int:ip_id>/toggle', methods=['POST'])
+    @app.post('/admin/security/ip-blacklist/<int:ip_id>/toggle')
     def admin_toggle_ip_blacklist(ip_id):
         require_permission('admin.ip_blacklist')
-        item = db.session.get(BlacklistedIP, ip_id)
-        if not item:
-            abort(404)
-        item.is_active = not item.is_active
-        db.session.query(BlacklistedFingerprint).filter_by(source_ip=item.ip_address).update({'is_active': item.is_active})
+        item = db.get_or_404(BlacklistedIP, ip_id)
+        active = request.form.get('active')
+        if active not in (None, '0', '1'):
+            abort(400)
+        enabled = not item.is_active if active is None else active == '1'
+        if not enabled:
+            require_permission('admin.unblacklist')
+        item.is_active = enabled
+        # Retain the existing combined action for older forms.
+        if active is None or request.form.get('include_fingerprints') == '1':
+            db.session.query(BlacklistedFingerprint).filter_by(source_ip=item.ip_address).update({'is_active': enabled})
         db.session.commit()
-        log_site('ip_blacklist_toggle', 'success', f'ip={item.ip_address}; active={item.is_active}')
+        log_site('ip_blacklist_toggle', 'success', f'ip={item.ip_address}; active={enabled}')
         flash('IP blacklist entry updated.', 'success')
-        return redirect(url_for('admin_ip_blacklist'))
+        return redirect(url_for('admin_ip_blacklist', q=request.form.get('q') or None))
+
+    @app.post('/admin/security/fingerprints/<int:fingerprint_id>/unblacklist')
+    def admin_unblacklist_fingerprint(fingerprint_id):
+        require_permission('admin.ip_blacklist')
+        require_permission('admin.unblacklist')
+        item = db.get_or_404(BlacklistedFingerprint, fingerprint_id)
+        item.is_active = False
+        db.session.commit()
+        log_site('fingerprint_unblacklist', 'success', f'fingerprint_id={item.id}')
+        flash('Browser fingerprint unblacklisted.', 'success')
+        return redirect(url_for('admin_ip_blacklist', q=request.form.get('q') or None))
 
     @app.route('/admin/security/ip-blacklist/export')
     def admin_export_ip_blacklist():
@@ -6233,7 +6423,7 @@ def create_app():
         players = db.session.query(TournamentPlayer).filter_by(tournament_id=tid).all()
         rounds = db.session.query(Round).filter_by(tournament_id=tid).order_by(Round.number).all()
         standings = compute_standings(t, db.session)
-        rec_rounds = recommended_rounds(len(players))
+        rec_rounds = swiss_rounds(players)
         floor_judges = []
         floor_judge_ids = t.floor_judge_ids() or []
         if floor_judge_ids:
@@ -6312,6 +6502,7 @@ def create_app():
             available_users = user_query.order_by(User.name).all()
         table_start, table_end, table_count, _ = compute_table_allocation(t)
         return render_template('tournament/view.html', t=t, players=players, rounds=rounds,
+                               **personal_seating(t, players),
                                standings=standings, rec_rounds=rec_rounds,
                                table_range=_format_table_range(table_start, table_end, table_count),
                                timer_end=timer_end, timer_type=timer_type,
@@ -6821,7 +7012,126 @@ def create_app():
         flash('Player added to tournament.', 'success')
         return redirect(url_for('tournament_players', tid=tid))
 
+    def new_seating_code(tid):
+        while True:
+            code = f'{secrets.randbelow(1000000):06d}'
+            if not db.session.query(TournamentPlayer.id).filter_by(tournament_id=tid, seating_code=code).first():
+                return code
+
+    def clear_seating(entry):
+        if entry.linked_player_id:
+            peer = db.session.query(TournamentPlayer).filter_by(
+                tournament_id=entry.tournament_id, id=entry.linked_player_id, linked_player_id=entry.id
+            ).first()
+            if peer:
+                peer.linked_player_id = None
+                peer.seating_code = new_seating_code(entry.tournament_id)
+        entry.seating_code = entry.linked_player_id = None
+
+    def personal_seating(t, players):
+        if not current_user.is_authenticated or tournament_is_complete(t):
+            return {}
+        entry = next((p for p in players if p.user_id == current_user.id and not p.dropped), None)
+        if not entry or not (entry.seating_code or entry.linked_player_id):
+            return {}
+        if not current_user.has_permission('tournaments.link_seating', 'tournament', t.id):
+            return {}
+        peer = next((p for p in players if p.id == entry.linked_player_id and p.linked_player_id == entry.id), None)
+        return {'seating_entry': entry, 'seating_peer': peer}
+
+    def locked_tournament(tid, permission):
+        tournament = db.session.get(Tournament, tid, with_for_update=True)
+        if not tournament:
+            abort(404)
+        if not current_user.has_permission(permission, 'tournament', tid):
+            abort(403)
+        if tournament_is_complete(tournament):
+            abort(409, 'This tournament is complete.')
+        return tournament
+
+    def locked_entry(tid, **filters):
+        return (db.session.query(TournamentPlayer).filter_by(tournament_id=tid, **filters)
+                .populate_existing().with_for_update().first_or_404())
+
+    @app.post('/t/<int:tid>/players/<int:player_id>/linked-seating')
+    @login_required
+    def manage_linked_seating(tid, player_id):
+        locked_tournament(tid, 'tournaments.manage_linked_seating')
+        player = locked_entry(tid, id=player_id)
+        enabled = request.form.get('enabled')
+        if enabled == '0':
+            clear_seating(player)
+        elif enabled == '1' and not player.dropped:
+            if not player.linked_player_id and not player.seating_code:
+                player.seating_code = new_seating_code(tid)
+        else:
+            abort(400)
+        db.session.commit()
+        log_tournament(tid, 'manage_linked_seating', 'success', f'player_id={player_id}, enabled={enabled}')
+        flash('Linked seating updated.', 'success')
+        return redirect(url_for('tournament_players', tid=tid))
+
+    @app.post('/t/<int:tid>/linked-seating')
+    @login_required
+    def link_seating(tid):
+        locked_tournament(tid, 'tournaments.link_seating')
+        entry = locked_entry(tid, user_id=current_user.id, dropped=False)
+        if request.form.get('action') == 'unlink' and entry.linked_player_id:
+            clear_seating(entry)
+            entry.seating_code = new_seating_code(tid)
+            db.session.commit()
+            log_tournament(tid, 'unlink_seating', 'success')
+            flash('Seats unlinked. Both players have new codes.', 'success')
+        else:
+            if not entry.seating_code or entry.linked_player_id:
+                abort(403)
+            failures = db.session.query(TournamentLog).filter_by(
+                tournament_id=tid, user_id=current_user.id, action='link_seating', result='failure'
+            ).filter(TournamentLog.timestamp >= utc_now() - timedelta(minutes=1)).count()
+            if failures >= 5:
+                flash('Too many attempts. Please wait a minute and try again.', 'error')
+                return redirect(url_for('view_tournament', tid=tid))
+            code = request.form.get('code', '').strip()
+            peer = None
+            if re.fullmatch('[0-9]{6}', code):
+                peer = db.session.query(TournamentPlayer).filter_by(
+                    tournament_id=tid, seating_code=code, dropped=False, linked_player_id=None
+                ).populate_existing().with_for_update().first()
+            if not peer or peer == entry or not peer.user.has_permission('tournaments.link_seating', 'tournament', tid):
+                log_tournament(tid, 'link_seating', 'failure')
+                flash('Enter another eligible player’s six-digit code for this tournament.', 'error')
+            else:
+                entry.linked_player_id, peer.linked_player_id = peer.id, entry.id
+                entry.seating_code = peer.seating_code = None
+                db.session.commit()
+                log_tournament(tid, 'link_seating', 'success')
+                flash('Seats linked for future seating assignments.', 'success')
+        return redirect(url_for('view_tournament', tid=tid))
+
+    @app.post('/t/<int:tid>/players/<int:player_id>/byes')
+    @login_required
+    def grant_byes(tid, player_id):
+        t = locked_tournament(tid, 'tournaments.grant_byes')
+        player = locked_entry(tid, id=player_id)
+        count = request.form.get('granted_byes', type=int)
+        last_round = (db.session.query(Round).filter_by(tournament_id=tid)
+                      .order_by(Round.number.desc()).with_for_update().first())
+        paired = last_round.number if last_round else 0
+        if not supports_grants(t) or player.dropped:
+            flash('Only active two-player Swiss entrants can receive awarded byes.', 'error')
+        elif count is None or not 0 <= count <= min(3, t.rounds_override or 3):
+            flash('Choose up to three opening byes within the scheduled Swiss rounds.', 'error')
+        elif min(count, player.granted_byes) < paired:
+            flash('Byes must start in round one. Already paired rounds cannot be changed.', 'error')
+        else:
+            player.granted_byes = count
+            db.session.commit()
+            log_tournament(tid, 'grant_byes', 'success', f'player_id={player.id}, byes={count}')
+            flash('Opening byes updated.', 'success')
+        return redirect(url_for('tournament_players', tid=tid))
+
     @app.route('/t/<int:tid>/players')
+    @login_required
     def tournament_players(tid):
         t = db.session.get(Tournament, tid)
         if not t:
@@ -6836,8 +7146,14 @@ def create_app():
             if not current_user.has_permission('users.view_hidden'):
                 query = query.filter(User.hidden == False)
             available_users = query.order_by(User.name).all()
-        return render_template('tournament/players.html', t=t, players=players,
-                               available_users=available_users)
+        active = not tournament_is_complete(t)
+        return render_template(
+            'tournament/players.html', t=t, players=players, available_users=available_users,
+            can_enable_seating=active and current_user.has_permission('tournaments.manage_linked_seating', 'tournament', tid),
+            can_grant=active and supports_grants(t) and current_user.has_permission('tournaments.grant_byes', 'tournament', tid),
+            paired=max((r.number for r in t.rounds), default=0), grant_limit=min(3, t.rounds_override or 3),
+            **personal_seating(t, players),
+        )
 
     @app.route('/t/<int:tid>/players/<int:player_id>/remove', methods=['POST'])
     @login_required
@@ -6850,6 +7166,7 @@ def create_app():
             flash('Players cannot be removed after rounds have been created; mark them dropped instead.', 'error')
         else:
             removed_user_id = entry.user_id
+            clear_seating(entry)
             db.session.delete(entry)
             db.session.commit()
             log_tournament(tid, 'remove_player', 'success', f'user_id={removed_user_id}')
@@ -6879,6 +7196,9 @@ def create_app():
             flash('Replacement player is already in this tournament.', 'error')
             return redirect(url_for('tournament_players', tid=tid))
         old_user_id = entry.user_id
+        if old_user_id != replacement.id:
+            clear_seating(entry)
+            entry.granted_byes = 0
         entry.user_id = replacement.id
         db.session.commit()
         log_tournament(tid, 'replace_player', 'success', f'old_user_id={old_user_id}; new_user_id={replacement.id}; ended={bool(t.ended_at)}')
@@ -7042,6 +7362,9 @@ def create_app():
         t = db.session.get(Tournament, tid)
         if not t: abort(404)
         rounds = int(request.form['rounds'])
+        if any(p.granted_byes > rounds for p in t.players):
+            flash('Round count cannot be less than the number of granted byes.', 'error')
+            return redirect(url_for('view_tournament', tid=tid))
         t.rounds_override = rounds
         db.session.commit()
         flash("Round count set.", "success")
@@ -7050,13 +7373,18 @@ def create_app():
 
     @app.route('/t/<int:tid>/pair-next-round', methods=['POST'])
     def pair_next_round(tid):
-        t = db.session.get(Tournament, tid)
+        t = db.session.get(Tournament, tid, with_for_update=True)
         if not t: abort(404)
         if not current_user.is_authenticated or not current_user.has_permission(
             'tournaments.manage', 'tournament', t.id
         ):
             abort(403)
-        prev_round = db.session.query(Round).filter_by(tournament_id=tid).order_by(Round.number.desc()).first()
+        prev_round = (db.session.query(Round).filter_by(tournament_id=tid)
+                      .order_by(Round.number.desc()).with_for_update().first())
+        if prev_round and not prev_round.matches and json_loads_safe(
+                t.pairing_options, {}).get('manual_pairing_round_id') == prev_round.id:
+            flash('Finish the pending round before pairing another.', 'error')
+            return redirect(url_for('manual_pair_round', tid=tid, rid=prev_round.id))
         if prev_round and any((not m.completed) or (not m.result) for m in prev_round.matches):
             flash('Previous round not completed.', 'error')
             return redirect(url_for('view_tournament', tid=tid))
@@ -7064,7 +7392,7 @@ def create_app():
         active_players = (
             db.session.query(TournamentPlayer)
             .filter_by(tournament_id=tid, dropped=False)
-            .all()
+            .populate_existing().with_for_update().all()
         )
         player_count = len(active_players)
         if player_count == 0:
@@ -7082,7 +7410,7 @@ def create_app():
                 else:
                     round_limit = player_count if player_count % 2 else max(player_count - 1, 1)
         else:
-            round_limit = round_limit or recommended_rounds(player_count)
+            round_limit = round_limit or swiss_rounds(active_players)
         if t.structure == 'single_elim':
             round_limit = 0
         next_round_num = current_rounds + 1
@@ -7114,12 +7442,12 @@ def create_app():
                     return redirect(url_for('view_tournament', tid=tid))
             r = Round(tournament_id=tid, number=next_round_num)
             db.session.add(r)
-            db.session.commit()
+            db.session.flush()
             try:
                 pair_round(t, r, db.session)
             except ValueError as exc:
                 db.session.rollback()
-                # The empty round is retained as the target for a rules-valid
+                # Create an empty round as the target for a rules-valid
                 # administrator pairing; no repeat is silently accepted.
                 r = db.session.query(Round).filter_by(tournament_id=tid, number=next_round_num).first()
                 if r is None:
@@ -7147,7 +7475,7 @@ def create_app():
                 log_tournament(tid, 'pair_round', 'success', f'round={next_round_num}')
                 return redirect(url_for('view_tournament', tid=tid))
             winners = []
-            for m in sorted(prev_round.matches, key=lambda m: m.table_number):
+            for m in sorted(prev_round.matches, key=lambda m: m.id):
                 if t.format.lower() == 'commander':
                     pod_players = [m.player1, m.player2, m.player3, m.player4]
                     if m.result.is_draw:
@@ -7173,22 +7501,13 @@ def create_app():
             r = Round(tournament_id=tid, number=next_round_num)
             db.session.add(r)
             db.session.commit()
-            table = t.start_table_number or 1
             winners = elimination_pairing_order(t, winners, db.session)
             group_size = 4 if t.format.lower() == 'commander' else 2
-            for i in range(0, len(winners), group_size):
-                pod = winners[i:i + group_size]
-                m = Match(round_id=r.id, player1_id=pod[0].id,
-                          player2_id=pod[1].id if len(pod) > 1 else None,
-                          player3_id=pod[2].id if len(pod) > 2 else None,
-                          player4_id=pod[3].id if len(pod) > 3 else None,
-                          table_number=table)
-                if len(pod) == 1 and group_size == 2:
-                    m.completed = True
-                    m.result = MatchResult(player1_wins=2, player2_wins=0, draws=0)
-                db.session.add(m)
-                table += 1
-            db.session.commit()
+            if group_size == 2 and len(winners) % 2 and t.is_cube and t.cube_owner_bye_exempt:
+                if winners[-1].user_id == t.cube_owner_id:
+                    winners[-2], winners[-1] = winners[-1], winners[-2]
+            groups = [winners[i:i+group_size] for i in range(0, len(winners), group_size)]
+            create_round_matches(t, r, groups, db.session)
             flash(f"Paired round {next_round_num}.", "success")
             log_tournament(tid, 'pair_round', 'success', f'round={next_round_num}')
             return redirect(url_for('view_tournament', tid=tid))
@@ -7206,27 +7525,13 @@ def create_app():
                 r = Round(tournament_id=tid, number=next_round_num)
                 db.session.add(r)
                 db.session.commit()
-                table = t.start_table_number or 1
-                if t.format.lower() == 'commander':
-                    for pod in seeded_cut_pods(seeds):
-                        m = Match(round_id=r.id, table_number=table,
-                                  player1_id=pod[0].id,
-                                  player2_id=pod[1].id if len(pod) > 1 else None,
-                                  player3_id=pod[2].id if len(pod) > 2 else None,
-                                  player4_id=pod[3].id if len(pod) > 3 else None)
-                        db.session.add(m)
-                        table += 1
-                else:
-                    for p1, p2 in seeded_cut_pairs(seeds):
-                        m = Match(round_id=r.id, player1_id=p1.id, player2_id=p2.id, table_number=table)
-                        db.session.add(m)
-                        table += 1
-                db.session.commit()
+                groups = seeded_cut_pods(seeds) if t.format.lower() == 'commander' else seeded_cut_pairs(seeds)
+                create_round_matches(t, r, groups, db.session)
                 flash(f"Paired round {next_round_num}.", "success")
                 log_tournament(tid, 'pair_round', 'success', f'round={next_round_num}')
                 return redirect(url_for('view_tournament', tid=tid))
             winners = []
-            for m in sorted(prev_round.matches, key=lambda m: m.table_number):
+            for m in sorted(prev_round.matches, key=lambda m: m.id):
                 if t.format.lower() == 'commander':
                     rres = m.result
                     placements = [
@@ -7257,26 +7562,9 @@ def create_app():
             r = Round(tournament_id=tid, number=next_round_num)
             db.session.add(r)
             db.session.commit()
-            table = t.start_table_number or 1
-            if t.format.lower() == 'commander':
-                group_size = 4
-                i = 0
-                while i < len(winners):
-                    pod = winners[i:i+group_size]
-                    m = Match(round_id=r.id, table_number=table,
-                              player1_id=pod[0].id,
-                              player2_id=pod[1].id if len(pod) > 1 else None,
-                              player3_id=pod[2].id if len(pod) > 2 else None,
-                              player4_id=pod[3].id if len(pod) > 3 else None)
-                    db.session.add(m)
-                    table += 1
-                    i += group_size
-            else:
-                for i in range(0, len(winners), 2):
-                    m = Match(round_id=r.id, player1_id=winners[i].id, player2_id=winners[i+1].id, table_number=table)
-                    db.session.add(m)
-                    table += 1
-            db.session.commit()
+            group_size = 4 if t.format.lower() == 'commander' else 2
+            groups = [winners[i:i+group_size] for i in range(0, len(winners), group_size)]
+            create_round_matches(t, r, groups, db.session)
             flash(f"Paired round {next_round_num}.", "success")
             log_tournament(tid, 'pair_round', 'success', f'round={next_round_num}')
             return redirect(url_for('view_tournament', tid=tid))
@@ -7298,6 +7586,8 @@ def create_app():
         players = (db.session.query(TournamentPlayer)
                    .filter_by(tournament_id=tid, dropped=False)
                    .all())
+        if supports_grants(t):
+            players = [p for p in players if p.granted_byes < r.number]
         group_size = 4 if t.format.lower() == 'commander' else 2
         if request.method == 'POST':
             grouped = {}
@@ -7466,6 +7756,9 @@ def create_app():
             require_permission('matches.report_self')
         elif not current_user.has_permission('matches.report_all', 'tournament', t.id):
             abort(403)
+        if not m.player2_id and m.completed and t.format.lower() != 'commander':
+            flash('Byes are automatically scored as 2–0 wins.', 'info')
+            return redirect(url_for('view_round', tid=t.id, rid=m.round_id))
         next_round = db.session.query(Round).filter(Round.tournament_id==t.id, Round.number>m.round.number).first()
         if next_round:
             flash('Cannot modify result after next round has been paired.', 'error')
@@ -7518,6 +7811,8 @@ def create_app():
                 p1_wins = int(request.form.get('p1_wins', 2 if m.player2_id is None else 0))
                 p2_wins = int(request.form.get('p2_wins', 0))
                 draws   = int(request.form.get('draws', 0))
+                if not m.player2_id:
+                    p1_wins, p2_wins, draws = 2, 0, 0
                 m.result = MatchResult(player1_wins=p1_wins, player2_wins=p2_wins, draws=draws)
                 m.completed = True
                 if player_drop_requested('drop_p1', m.player1):
@@ -7527,10 +7822,7 @@ def create_app():
                     m.player2.dropped = True
                     dropped_ids.append(m.player2.user_id)
                 # Auto-drop losers in elimination rounds
-                active = db.session.query(TournamentPlayer).filter_by(
-                    tournament_id=t.id, dropped=False
-                ).count()
-                round_limit = t.rounds_override or recommended_rounds(active)
+                round_limit = t.rounds_override or swiss_rounds([p for p in t.players if not p.dropped])
                 if t.structure == 'single_elim':
                     round_limit = 0
                 if m.round.number > round_limit and m.player2_id:
@@ -7602,7 +7894,7 @@ def create_app():
         if not t: abort(404)
         rounds = db.session.query(Round).filter_by(tournament_id=tid).order_by(Round.number).all()
         players = db.session.query(TournamentPlayer).filter_by(tournament_id=tid).all()
-        round_limit = t.rounds_override or recommended_rounds(len(players))
+        round_limit = t.rounds_override or swiss_rounds(players)
         if t.structure == 'single_elim':
             round_limit = 0
         elim_rounds = [r for r in rounds if r.number > round_limit]
@@ -7696,19 +7988,30 @@ def create_app():
             return None
         return url_for(endpoint, **values)
 
-    @app.route('/admin/users/<int:uid>')
-    def admin_user_detail(uid):
+    def managed_user(uid):
         require_permission('users.manage')
-        from .models import User, Tournament, Role
-
-        target = db.session.get(User, uid)
-        if not target:
-            abort(404)
-        if target.is_admin and not current_user.has_permission('users.manage_admins'):
+        target = db.get_or_404(User, uid)
+        if (target.is_admin or (target.role and target.role.name == 'admin')) and not current_user.has_permission('users.manage_admins'):
             abort(403)
         if target.hidden and not current_user.has_permission('users.view_hidden'):
             abort(404)
+        return target
 
+    @app.post('/admin/users/<int:uid>/api-keys/<int:key_id>/revoke')
+    def admin_revoke_api_key(uid, key_id):
+        require_permission('users.revoke_api_keys')
+        target = managed_user(uid)
+        key = db.session.query(ApiKey).filter_by(id=key_id, user_id=target.id).first_or_404()
+        if not key.revoked_at:
+            key.revoked_at = utc_now()
+            db.session.commit()
+            log_site('admin_api_key_revoke', 'success', f'user_id={uid}, api_key_id={key_id}')
+        flash('API key revoked.', 'success')
+        return redirect(url_for('admin_user_detail', uid=uid, q=request.form.get('q') or None))
+
+    @app.route('/admin/users/<int:uid>')
+    def admin_user_detail(uid):
+        target = managed_user(uid)
         q = request.args.get('q', '').strip()
         back_url = url_for('admin_users', q=q) if q else url_for('admin_users')
 
@@ -7777,6 +8080,7 @@ def create_app():
         search_query = request.form.get('search_query', '').strip()
         tp = db.session.query(TournamentPlayer).filter_by(user_id=uid, tournament_id=tid).first()
         if tp:
+            clear_seating(tp)
             db.session.delete(tp)
             db.session.commit()
         flash('User removed from tournament.', 'success')
@@ -7899,6 +8203,7 @@ def create_app():
             abort(403)
         search_query = request.form.get('search_query', '').strip()
         for tp in list(u.tournament_entries):
+            clear_seating(tp)
             db.session.delete(tp)
         db.session.delete(u)
         db.session.commit()
@@ -7930,6 +8235,7 @@ def create_app():
                 skipped += 1
                 continue
             for tp in list(user.tournament_entries):
+                clear_seating(tp)
                 db.session.delete(tp)
             db.session.delete(user)
             deleted += 1

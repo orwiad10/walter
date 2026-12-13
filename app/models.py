@@ -48,6 +48,10 @@ PERMISSION_GROUPS = {
     },
     'tournaments': {
         'manage': 'Create and manage tournaments',
+        'manage_cube_owner': 'Assign the cube owner and configure automatic bye exemption',
+        'grant_byes': 'Grant or revoke earned opening Swiss byes',
+        'manage_linked_seating': 'Enable or disable linked seating for a tournament player',
+        'link_seating': 'Link your seat to another eligible tournament player',
         'join': 'Join tournaments',
         'approve_join': 'Approve tournament join requests',
         'bulk_manage': 'Bulk edit tournaments',
@@ -55,10 +59,12 @@ PERMISSION_GROUPS = {
         'view_self': 'View tournaments you have joined',
     },
     'venues': {
+        'delete': 'Remove venues and detach their events',
         'manage': 'Create and manage venues, vendors, and artists',
     },
     'users': {
         'manage': 'Manage users',
+        'revoke_api_keys': 'Revoke API keys in User Management',
         'manage_admins': 'Manage admin level users',
         'search': 'Search the user directory',
         'view_hidden': 'View users marked as hidden',
@@ -67,6 +73,7 @@ PERMISSION_GROUPS = {
         'submit': 'Submit bug and player reports',
     },
     'leagues': {
+        'complete': 'Mark leagues complete and reopen them',
         'view': 'View available leagues',
         'cube_vote': 'View and submit league cube votes',
     },
@@ -85,6 +92,7 @@ PERMISSION_GROUPS = {
         'panel': 'Access admin panel',
         'permissions': 'Manage roles and permissions',
         'login_audit': 'Audit failed login attempts',
+        'unblacklist': 'Unblacklist IP addresses and browser fingerprints',
         'ip_blacklist': 'Manage blacklisted IP addresses',
         'site_settings': 'Manage site settings and registration invites',
         'api_keys': 'Create API keys',
@@ -138,6 +146,7 @@ _ALL_ROLE_PERMISSION_KEYS = {
     'reports.submit',
     'leagues.view',
     'leagues.cube_vote',
+    'tournaments.link_seating',
     'tournaments.view_self',
     'decks.manage_self',
     'matches.report_self',
@@ -149,7 +158,10 @@ for role_permissions in DEFAULT_ROLE_PERMISSIONS.values():
 for role_name in ('admin', 'manager', 'venue judge', 'event head judge'):
     DEFAULT_ROLE_PERMISSIONS[role_name]['users.search'] = True
     DEFAULT_ROLE_PERMISSIONS[role_name]['decks.view'] = True
+    DEFAULT_ROLE_PERMISSIONS[role_name]['tournaments.manage_cube_owner'] = True
+    DEFAULT_ROLE_PERMISSIONS[role_name]['tournaments.grant_byes'] = True
     DEFAULT_ROLE_PERMISSIONS[role_name]['matches.report_all'] = True
+DEFAULT_ROLE_PERMISSIONS['manager']['leagues.complete'] = True
 
 
 
@@ -688,6 +700,9 @@ class Tournament(db.Model):
     pairing_type = db.Column(db.String(20), default='swiss')  # swiss, round_robin
     pairing_options = db.Column(db.Text, nullable=True)
     rules_enforcement_level = db.Column(db.String(20), default='None')
+    cube_owner_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'), nullable=True)
+    cube_owner = db.relationship('User', foreign_keys=[cube_owner_id])
+    cube_owner_bye_exempt = db.Column(db.Boolean, nullable=False, default=False)
     is_cube = db.Column(db.Boolean, default=False)
     rounds_override = db.Column(db.Integer, nullable=True)
     start_table_number = db.Column(db.Integer, default=1)
@@ -825,6 +840,10 @@ class TournamentPlayer(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     tournament_id = db.Column(db.Integer, db.ForeignKey('tournament.id'), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    # An enabled entry has either an unused private code or a reciprocal link.
+    seating_code = db.Column(db.String(6), nullable=True)
+    linked_player_id = db.Column(db.Integer, nullable=True)
+    granted_byes = db.Column(db.Integer, nullable=False, default=0)
     # Cached totals for speed (recomputed in standings anyway)
     points = db.Column(db.Integer, default=0)  # 3 for win, 1 for draw, 0 for loss
     game_wins = db.Column(db.Integer, default=0)
@@ -841,7 +860,10 @@ class TournamentPlayer(db.Model):
         backref=db.backref('tournament_entries', cascade='all, delete-orphan')
     )
 
-    __table_args__ = (UniqueConstraint('tournament_id', 'user_id', name='_tournament_user_uc'),)
+    __table_args__ = (
+        UniqueConstraint('tournament_id', 'user_id', name='_tournament_user_uc'),
+        UniqueConstraint('tournament_id', 'seating_code', name='_tournament_seating_code_uc'),
+    )
 
 
 class TournamentPlayerDeck(db.Model):
@@ -966,6 +988,7 @@ class League(db.Model):
     name = db.Column(db.String(200), nullable=False)
     start_date = db.Column(db.Date, nullable=True)
     end_date = db.Column(db.Date, nullable=True)
+    completed_at = db.Column(db.DateTime, nullable=True)
     is_cube_league = db.Column(db.Boolean, default=False)
     scoring_system = db.Column(db.String(20), nullable=False, default='personal_best')
     scoring_percentage = db.Column(db.Integer, nullable=False, default=75)

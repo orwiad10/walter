@@ -9,12 +9,12 @@
   <button class="btn" type="submit">Evenly distribute low-count pods</button>
 </form>
 {% endif %}
-{% set table_numbers = namespace(next=t.start_table_number or 1) %}
+{% set table_numbers = namespace(next=1 if t.is_cube and t.cube_owner_id else (t.start_table_number or 1)) %}
 {% for pod in tables %}
 <h3>Pod {{ loop.index }}</h3>
 <ol>
 {% for p in pod %}
-<li>{{ p.user.name }} — Table {{ table_numbers.next + ((loop.index - 1) // 2) }}</li>
+<li>{{ p.user.name }} — Table {{ table_numbers.next + ((loop.index - 1) // 2) }} · Seat {{ 1 + (loop.index0 % 2) }}</li>
 {% endfor %}
 </ol>
 {% set table_numbers.next = table_numbers.next + ((pod|length + 1) // 2) %}

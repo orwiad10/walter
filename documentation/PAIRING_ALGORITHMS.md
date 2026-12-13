@@ -20,6 +20,20 @@ tiebreaker.
   **Delete Report** on the round page to un-report it before re-pairing the round.
 - Draft and Sealed use the same match-pairing rules.
 
+## Awarded byes and odd fields
+
+Staff may record invitational awards for the first one, two or three rounds of a two-player Swiss event. The organizer verifies eligibility. The award is attached to the tournament entry. A player can still draft and must meet any deck submission requirement. Before pairing each round, Walter removes the recipients from the opponent pool and creates completed bye matches for them. Re-pairing uses the same awards. Hand pairing automatically includes awarded entries.
+
+- [MTR Appendix C](https://blogs.magicjudges.org/rules/mtr-appendix-c/) scores each bye as a 2–0 win, three match points and six game points. Opponent averages skip byes.
+- [MTR Appendix E](https://blogs.magicjudges.org/rules/mtr-appendix-e/) weights a one-, two- or three-round award as two, four or eight entrants when calculating the recommended number of rounds. Walter applies those counts to its existing round schedule. A round override takes priority.
+- If the remaining field is odd, one additional player receives an automatic bye. Later Swiss rounds try the lowest-ranked player without a previous bye first, then other eligible players. A candidate is accepted only if every remaining match can avoid a repeat. Players with prior byes are considered after those without one.
+
+## Cube ownership and linked seats
+
+The designated cube owner takes table 1, seat 1 for the draft, and table 1 in each round in which they participate. The optional exemption moves the owner behind every other automatic bye candidate. If the owner has already faced all available opponents, for example, they can receive the bye. An even field with no legal layout uses hand pairing. An explicit opening award is independent of the exemption.
+
+Linked players draft side by side in one pod. When odd pod sizes would split partners, Walter adjusts the pod sizes within the eight-seat limit. Round opponents are selected before physical table numbers are assigned. Walter places linked matches next to each other when possible. The owner’s table takes precedence. Multiple links involving a single match can make all requests impossible to satisfy. Seating changes preserve cut seeding and bracket progression.
+
 ## Swiss and cuts
 
 Round one is random except for the limited-event rules below. Later Swiss rounds
@@ -35,9 +49,9 @@ Commander pod).
 ## Draft and Sealed
 
 Draft seating is generated before round-one matches. Players are shuffled into
-eight-player pods. When the player count is not divisible by eight, remainder
-players are distributed among the existing pods instead of being isolated in a
-small final pod.
+pods of up to eight. For a final pod with fewer than four players, staff can
+choose **Evenly distribute low-count pods**. Saved pod sizes persist until
+the roster changes, staff redistribute the pods or round one is re-paired.
 
 - With one pod, round one uses big-X/little-X: the first half plays the second half.
 - With multiple pods, opponents are selected randomly from different pods until

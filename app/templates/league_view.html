@@ -3,7 +3,7 @@
 <section class="page-header modern-hero">
   <div class="page-header__title">
     <span class="eyebrow">League</span>
-    <h2>{{ league.name }}</h2>
+    <h2>{{ league.name }}{% if league.completed_at %} · Complete{% endif %}</h2>
     <p class="page-description">
       {% if league.start_date or league.end_date %}
       {{ league.start_date or 'Open' }} → {{ league.end_date or 'Open' }} ·
@@ -57,7 +57,7 @@
 
 {% if league.is_cube_league %}
 <details class="panel-card league-collapsible">
-  <summary class="section-heading"><div><h3>Cube Voting Results</h3><p>Vote totals are shown by League Event. Members can cast or edit their votes from Cube Voting.</p></div></summary>
+  <summary class="section-heading"><div><h3>Cube Voting Results</h3><p>Vote totals are shown by League Event. {% if league.completed_at %}Voting is closed.{% else %}Members can cast or edit their votes from Cube Voting.{% endif %}</p></div></summary>
   {% if play_dates %}
     {% for play_date in play_dates if play_date.is_active %}
     {% set available = available_cube_ids.get(play_date.id, []) %}

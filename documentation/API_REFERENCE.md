@@ -1,7 +1,7 @@
 # Walter HTTP API Reference
 
 **Separate API documentation**  
-Version 1.0 · Generated 16 August 2026
+Version 1.1 · 13 December 2026
 
 ## 1. Overview
 
@@ -21,7 +21,7 @@ or:
 X-API-Key: wlt_your_token
 ```
 
-Every documented API endpoint requires `tournaments.manage` or `users.manage`, as specified below. Missing/invalid/revoked credentials return **401**; an authenticated user without permission receives **403**. Revoke keys at `/settings/api-keys/<id>/revoke`. Use HTTPS outside localhost and never place keys in URLs.
+Every documented API endpoint requires `tournaments.manage` or `users.manage`, as specified below. Missing/invalid/revoked credentials return **401**; an authenticated user without permission receives **403**. Revoke keys at `/settings/api-keys/<id>/revoke`. Authorized staff can also revoke an individual key in **Manage Users**. The next request using that key returns **401**. Use HTTPS outside localhost and never place keys in URLs.
 
 ## 3. Conventions
 
@@ -31,9 +31,11 @@ Common schemas:
 
 - **User:** `id`, `name`, `email`, `role`, `is_admin`.
 - **Tournament:** `id`, `name`, `format`, `structure`, `start_time`, `league_id`, `venue_id`.
-- **League:** `id`, `name`, `start_date`, `end_date`, `is_cube_league`, `scoring_system`, `scoring_percentage`, `glicko_enabled`.
+- **League:** `id`, `name`, `start_date`, `end_date`, `completed_at`, `is_cube_league`, `scoring_system`, `scoring_percentage`, `glicko_enabled`.
 - **Round:** `id`, `number`, `matches`.
 - **Match:** `id`, `table_number`, `players`, `is_bye`, `completed`. Each player includes `tournament_player_id`, `user_id`, `name`, `dropped`, and sometimes Glicko fields.
+
+Awarded and automatic byes both use `is_bye: true` and `completed: true`. Discord cannot edit a bye score. Linked seating codes are private to the player’s tournament pages.
 
 ## 4. Users — permission `users.manage`
 
@@ -92,6 +94,8 @@ Returns `tournament` and every `Round`, ordered by round number.
 Returns `tournament` and the newest `round`. **404** if the tournament or any round is absent. League-enabled responses may add `glicko_rating` and `glicko_deviation` to players.
 
 ## 6. Leagues — permission `tournaments.manage`
+
+A league’s `completed_at` is an ISO 8601 UTC timestamp or `null` for an open league. The league detail page controls completion and reopening. Completed leagues remain readable. League updates, new Discord poll registrations and Discord votes return **409** while the league is complete. Play dates report `is_active: false` during that time.
 
 ### `GET /api/v1/leagues`
 Lists leagues alphabetically: `{"leagues": [League, ...]}`.
@@ -163,7 +167,7 @@ Required: `discord_user_id`, `tournament_id`, `table_number`. Result fields: `pl
 **400:** invalid score or Commander event (not supported here).  
 **403:** identity unconnected or caller not in the pairing.  
 **404:** tournament/latest round/table absent.  
-**409:** a later round already exists.
+**409:** a later round already exists or the pairing is an automatically scored bye.
 
 ## 9. Worked examples
 

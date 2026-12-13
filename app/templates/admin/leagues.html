@@ -50,7 +50,7 @@
     {% for league in leagues %}
     <article class="league-card">
       <div>
-        <h3><a href="{{ url_for('league_detail', league_id=league.id) }}">{{ league.name }}</a></h3>
+        <h3><a href="{{ url_for('league_detail', league_id=league.id) }}">{{ league.name }}{% if league.completed_at %} · Complete{% endif %}</a></h3>
         <p class="muted-text">
           {% if league.start_date or league.end_date %}
             {{ league.start_date or 'Open' }} → {{ league.end_date or 'Open' }}

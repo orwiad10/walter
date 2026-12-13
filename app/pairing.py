@@ -1,6 +1,7 @@
 import json
 import random
 import secrets
+from functools import lru_cache
 from itertools import combinations
 from .models import Tournament, TournamentPlayer, Match, MatchResult, Round
 
@@ -14,6 +15,20 @@ def recommended_rounds(n_players: int) -> int:
     if n_players <= 226: return 8
     if n_players <= 409: return 9
     return 10  # fallback
+
+def swiss_rounds(players):
+    """MTR Appendix E counts players with 1/2/3 awarded byes as 2/4/8."""
+    return recommended_rounds(sum(2 ** (p.granted_byes or 0) for p in players))
+
+
+def supports_grants(t):
+    return (t.structure == 'swiss' and t.pairing_type == 'swiss'
+            and t.format.lower() != 'commander')
+
+
+def _is_owner(t, player):
+    return t.is_cube and player.user_id == t.cube_owner_id
+
 
 def player_points(tp: TournamentPlayer, session) -> int:
     # Recompute points from matches
@@ -76,36 +91,51 @@ def have_played(a_id, b_id, session, *, up_to_round_number=None):
     return session.query(q.exists()).scalar()
 
 
-def _round_limit_for_tournament(t: Tournament, player_count: int) -> int:
+def _round_limit_for_tournament(t: Tournament) -> int:
     if t.rounds_override:
         return t.rounds_override
-    return recommended_rounds(player_count)
+    return swiss_rounds([p for p in t.players if not p.dropped])
 
 
-def _is_post_cut_round(t: Tournament, r: Round, player_count: int) -> bool:
+def _is_post_cut_round(t: Tournament, r: Round) -> bool:
     if t.structure == 'single_elim' or not (t.cut or '').startswith('top'):
         return False
-    return r.number > _round_limit_for_tournament(t, player_count)
+    return r.number > _round_limit_for_tournament(t)
 
 
-def _player_has_bye(tp_id: int, tournament_id: int, session) -> bool:
-    q = session.query(Match).join(Round).filter(
-        Round.tournament_id == tournament_id,
-        (
-            ((Match.player1_id == tp_id) & (Match.player2_id.is_(None))) |
-            ((Match.player2_id == tp_id) & (Match.player1_id.is_(None)))
-        )
-    )
-    return session.query(q.exists()).scalar()
+def _non_repeating_pairs(t, r, players, session):
+    """Try bye candidates in priority order, accepting only a complete legal draw."""
+    previous = (session.query(Match.player1_id, Match.player2_id).join(Round)
+                .filter(Round.tournament_id == t.id, Round.number < r.number).all())
+    had_bye = {a for a, b in previous if b is None}
+    played = {frozenset((a, b)) for a, b in previous if b is not None}
 
-
-def _select_swiss_bye_player(players, tournament_id: int, session):
-    if len(players) % 2 == 0:
+    @lru_cache(maxsize=4096)
+    def match(remaining):
+        if not remaining:
+            return []
+        a = remaining[0]
+        for i, b in enumerate(remaining[1:], 1):
+            if frozenset((a.id, b.id)) in played:
+                continue
+            rest = match(remaining[1:i] + remaining[i + 1:])
+            if rest is not None:
+                return [[a, b]] + rest
         return None
-    for idx in range(len(players) - 1, -1, -1):
-        if not _player_has_bye(players[idx].id, tournament_id, session):
-            return players.pop(idx)
-    return players.pop()
+
+    candidates = [None]
+    if len(players) % 2:
+        # Lowest ranked first within each tier. Only consider the exempt
+        # owner once every other bye would force a rematch.
+        candidates = sorted(reversed(players), key=lambda p: (
+            bool(t.cube_owner_bye_exempt and _is_owner(t, p)), p.id in had_bye
+        ))
+    for bye in candidates:
+        pairs = match(tuple(p for p in players if p != bye))
+        if pairs is not None:
+            return pairs + ([[bye]] if bye else [])
+    raise ValueError('Unable to create non-repeating pairings before cut.')
+
 
 def _group_conflicts(group, session, *, up_to_round_number=None):
     if len(group) < 2:
@@ -119,7 +149,10 @@ def _build_pods(players, group_size, session, *, up_to_round_number=None, allow_
             return 0, []
         if len(remaining) <= group_size:
             group = remaining[:]
-            return _group_conflicts(group, session, up_to_round_number=up_to_round_number), [group]
+            conflicts = _group_conflicts(group, session, up_to_round_number=up_to_round_number)
+            if conflicts and not allow_repeat_pairings:
+                return None
+            return conflicts, [group]
 
         first = remaining[0]
         rest = remaining[1:]
@@ -132,12 +165,12 @@ def _build_pods(players, group_size, session, *, up_to_round_number=None, allow_
         for combo in combinations(idx_pool, pick):
             group = [first] + [rest[i] for i in combo]
             conflicts = _group_conflicts(group, session, up_to_round_number=up_to_round_number)
+            if not allow_repeat_pairings and conflicts:
+                continue
             selected = set(combo)
             new_remaining = [rest[i] for i in range(len(rest)) if i not in selected]
             result = helper(new_remaining)
             if result is None:
-                continue
-            if not allow_repeat_pairings and conflicts > 0:
                 continue
             total_conflicts = conflicts + result[0]
             grouping = [group] + result[1]
@@ -216,33 +249,74 @@ def _balanced_draft_pod_sizes(player_count, table_size=8):
 def _draft_seating_tables(t: Tournament, players, session, table_size=8, *, rebalance=False):
     state = _load_pairing_state(t)
     saved_tables = state.get('draft_seating') or []
-    active_ids = [tp.id for tp in players]
-    active_set = set(active_ids)
     player_by_id = {tp.id: tp for tp in players}
 
     seated_ids = []
     for table in saved_tables:
         for player_id in table:
-            if player_id in active_set and player_id not in seated_ids:
+            if player_id in player_by_id and player_id not in seated_ids:
                 seated_ids.append(player_id)
 
-    missing_ids = [player_id for player_id in active_ids if player_id not in seated_ids]
-    if missing_ids:
-        random.shuffle(missing_ids)
-        seated_ids.extend(missing_ids)
+    missing = [p for p in players if p.id not in seated_ids]
+    if missing:
+        random.shuffle(missing)
+        seated_ids.extend(p.id for p in missing)
+
+    owner = next((p.id for p in players if _is_owner(t, p)), None)
+    if owner:
+        seated_ids.remove(owner)
+        seated_ids.insert(0, owner)
 
     if rebalance:
         pod_sizes = _balanced_draft_pod_sizes(len(seated_ids), table_size)
+    elif not missing and sum(map(len, saved_tables)) == len(seated_ids):
+        pod_sizes = list(map(len, saved_tables))
     else:
         pod_sizes = [table_size] * (len(seated_ids) // table_size)
         if len(seated_ids) % table_size:
             pod_sizes.append(len(seated_ids) % table_size)
 
+    # Reserve complete two-seat tables for linked pairs. Unlinked players
+    # retain their relative order, with the cube owner always seated first.
+    pairs, singles, assigned = [], [], set()
+    for pid in seated_ids:
+        if pid in assigned:
+            continue
+        peer = player_by_id.get(player_by_id[pid].linked_player_id)
+        if peer and peer.id != pid and peer.linked_player_id == pid:
+            pairs.append([pid, peer.id])
+            assigned.add(peer.id)
+        else:
+            singles.append(pid)
+
+    if singles and singles[0] == owner:
+        if len(singles) >= 2:
+            pairs.insert(0, singles[:2])
+            del singles[:2]
+        elif pod_sizes[0] % 2 == 0:
+            # The owner is the only single. Make room in the first pod
+            # instead of splitting the final linked pair between pods.
+            odd_pod = next(i for i, size in enumerate(pod_sizes) if size % 2)
+            pod_sizes[0] -= 1
+            pod_sizes[odd_pod] += 1
+
+    # Two odd pods can split a pair when everyone is linked (e.g. 5+5).
+    odd = [i for i, size in enumerate(pod_sizes) if size % 2]
+    while len(odd) > len(singles):
+        pod_sizes[odd.pop()] -= 1
+        pod_sizes[odd.pop()] += 1
+
     tables = []
-    offset = 0
-    for pod_size in pod_sizes:
-        tables.append(seated_ids[offset:offset + pod_size])
-        offset += pod_size
+    for size in pod_sizes:
+        pod = []
+        if singles and singles[0] == owner:
+            pod.append(singles.pop(0))
+        while pairs and len(pod) + 2 <= size:
+            pod.extend(pairs.pop(0))
+        count = size - len(pod)
+        pod.extend(singles[:count])
+        del singles[:count]
+        tables.append(pod)
     if tables != saved_tables:
         state['draft_seating'] = tables
         _save_pairing_state(t, state, session)
@@ -286,94 +360,95 @@ def _cross_pod_pairs(pods):
     return pairs
 
 
-def _draft_round_one_pairs(t: Tournament, players, session):
+def _draft_round_one_pairs(t, players, session, granted=()):
+    # Players with earned byes still draft. Remove them only from the draw.
     pods = _draft_seating_tables(t, players, session)
-    return _cross_pod_pairs(pods) if len(pods) > 1 else _big_x_little_x_pairs(pods[0])
+    pods = [[p for p in pod if p not in granted] for pod in pods]
+    if not pods:
+        return []
+    pairs = _cross_pod_pairs(pods) if len(pods) > 1 else _big_x_little_x_pairs(pods[0])
+    if t.cube_owner_bye_exempt and pairs and pairs[-1][1] is None and _is_owner(t, pairs[-1][0]):
+        # Cross-pod randomization can leave the owner unpaired. Swap with
+        # a player from the owner's pod to preserve the cross-pod draw.
+        owner = pairs[-1][0]
+        pod = next(pod for pod in pods if owner in pod)
+        if len(pairs) > 1:
+            index = next((i for i, pair in enumerate(pairs[:-1]) if any(p in pod for p in pair)), 0)
+            a, b = pairs[index]
+            if b in pod:
+                a, b = b, a
+            pairs[index], pairs[-1] = (owner, b), (a, None)
+    return [[p for p in pair if p] for pair in pairs]
 
 
-def _complete_bye(match, session):
-    """Automatically record the standard 2-0 result for a two-player bye."""
-    match.completed = True
-    match.result = MatchResult(player1_wins=2, player2_wins=0, draws=0)
-    session.add(match)
+def _table_order(t, groups):
+    """Keep opponent selection and bracket order independent of physical tables."""
+    positions = {p.id: i for i, group in enumerate(groups) for p in group}
+    players = {p.id: p for group in groups for p in group}
+    owner = next((positions[p.id] for p in players.values() if _is_owner(t, p)), None)
+    if owner is None and not any(p.linked_player_id for p in players.values()):
+        return range(len(groups))
+    neighbors = [set() for group in groups]
+    for p in players.values():
+        peer = players.get(p.linked_player_id)
+        if peer and peer.linked_player_id == p.id and positions[p.id] != positions[peer.id]:
+            neighbors[positions[p.id]].add(positions[peer.id])
+
+    # Linked tables normally form paths. Start at an endpoint, except
+    # that the cube owner's table always has priority.
+    remaining = set(range(len(groups)))
+    ordered = []
+    while remaining:
+        adjacent = neighbors[ordered[-1]] & remaining if ordered else set()
+        if not ordered and owner is not None:
+            index = owner
+        else:
+            index = min(adjacent or remaining, key=lambda i: (
+                len(groups[i]) == 1, len(neighbors[i] & remaining) > 1, i
+            ))
+        ordered.append(index)
+        remaining.remove(index)
+    return ordered
+
+
+def create_round_matches(t, r, groups, session):
+    groups = list(groups)
+    start = 1 if t.is_cube and t.cube_owner_id else (t.start_table_number or 1)
+    tables = {index: table for table, index in enumerate(_table_order(t, groups), start)}
+    created = []
+    for i, group in enumerate(groups):
+        ids = {f'player{seat}_id': p.id for seat, p in enumerate(group, 1)}
+        match = Match(round_id=r.id, table_number=tables[i], **ids)
+        if len(group) == 1 and t.format.lower() != 'commander':
+            match.completed = True
+            match.result = MatchResult(player1_wins=2, player2_wins=0, draws=0)
+        session.add(match)
+        created.append(match)
+    session.commit()
+    return created
 
 
 def swiss_pair_round(t: Tournament, r: Round, session):
-    players = session.query(TournamentPlayer).filter_by(tournament_id=t.id, dropped=False).all()
+    active = session.query(TournamentPlayer).filter_by(tournament_id=t.id, dropped=False).all()
+    granted = [p for p in active if supports_grants(t) and r.number <= p.granted_byes]
+    players = [p for p in active if p not in granted]
     group_size = 4 if t.format.lower() == 'commander' else 2
     if r.number == 1:
-        table = t.start_table_number or 1
-        created = []
-        limited_format = (t.format or '').lower()
-        if limited_format in ('draft', 'sealed') and group_size == 2:
-            pairings = _draft_round_one_pairs(t, players, session)
-            for p1, p2 in pairings:
-                m = Match(round_id=r.id, table_number=table,
-                          player1_id=p1.id,
-                          player2_id=p2.id if p2 else None)
-                session.add(m)
-                if p2 is None:
-                    _complete_bye(m, session)
-                created.append(m)
-                table += 1
-            session.commit()
-            return created
-
-        random.shuffle(players)
-        i = 0
-        while i < len(players):
-            pod = players[i:i+group_size]
-            m = Match(round_id=r.id, table_number=table,
-                      player1_id=pod[0].id,
-                      player2_id=pod[1].id if len(pod) > 1 else None,
-                      player3_id=pod[2].id if len(pod) > 2 else None,
-                      player4_id=pod[3].id if len(pod) > 3 else None)
-            session.add(m)
-            if len(pod) == 1 and group_size == 2:
-                _complete_bye(m, session)
-            created.append(m)
-            table += 1
-            i += group_size
-        session.commit()
-        return created
-    # Build ordering using match points and standard tie breakers
-    standings = compute_standings(t, session)
-    active_ids = {player.id for player in players}
-    players = [player for player in pairing_order_from_standings(standings) if player.id in active_ids]
-    is_post_cut = _is_post_cut_round(t, r, len(players))
-    if group_size == 2:
-        bye_player = _select_swiss_bye_player(players, t.id, session)
+        if t.format.lower() in ('draft', 'sealed'):
+            groups = _draft_round_one_pairs(t, active, session, granted)
+        else:
+            random.shuffle(players)
+            groups = [players[i:i+group_size] for i in range(0, len(players), group_size)]
     else:
-        bye_player = None
-    pods = _build_pods(
-        players,
-        group_size,
-        session,
-        up_to_round_number=r.number - 1,
-        allow_repeat_pairings=is_post_cut
-    )
-    table = t.start_table_number or 1
-    created = []
-    for pod in pods:
-        if not pod:
-            continue
-        m = Match(round_id=r.id, table_number=table,
-                  player1_id=pod[0].id,
-                  player2_id=pod[1].id if len(pod) > 1 else None,
-                  player3_id=pod[2].id if len(pod) > 2 else None,
-                  player4_id=pod[3].id if len(pod) > 3 else None)
-        session.add(m)
-        if len(pod) == 1 and group_size == 2:
-            _complete_bye(m, session)
-        created.append(m)
-        table += 1
-    if bye_player is not None:
-        m = Match(round_id=r.id, table_number=table, player1_id=bye_player.id, player2_id=None)
-        session.add(m)
-        _complete_bye(m, session)
-        created.append(m)
-    session.commit()
-    return created
+        active_ids = {p.id for p in players}
+        players = [p for p in pairing_order_from_standings(compute_standings(t, session)) if p.id in active_ids]
+        is_post_cut = _is_post_cut_round(t, r)
+        if group_size == 2 and not is_post_cut:
+            groups = _non_repeating_pairs(t, r, players, session)
+        else:
+            groups = _build_pods(players, group_size, session, up_to_round_number=r.number - 1,
+                                 allow_repeat_pairings=is_post_cut)
+    return create_round_matches(t, r, groups + [[p] for p in granted], session)
 
 
 def _load_pairing_state(t: Tournament):
@@ -437,23 +512,11 @@ def round_robin_pair_round(t: Tournament, r: Round, session):
         raise ValueError('Commander tournaments do not support round-robin pairing.')
     if t.format and t.format.lower() in ('draft', 'sealed'):
         if r.number == 1:
-            pairings = _draft_round_one_pairs(t, players, session)
+            groups = _draft_round_one_pairs(t, players, session)
         else:
             random.shuffle(players)
-            pairings = _build_pods(players, 2, session, up_to_round_number=r.number - 1,
-                                   allow_repeat_pairings=False)
-        table = t.start_table_number or 1
-        created = []
-        for p1, p2 in pairings:
-            match = Match(round_id=r.id, table_number=table, player1_id=p1.id,
-                          player2_id=p2.id if p2 else None)
-            session.add(match)
-            if p2 is None:
-                _complete_bye(match, session)
-            created.append(match)
-            table += 1
-        session.commit()
-        return created
+            groups = _non_repeating_pairs(t, r, players, session)
+        return create_round_matches(t, r, groups, session)
     state = _load_pairing_state(t)
     order_ids = state.get('round_robin_order') or []
     active_ids = [tp.id for tp in players]
@@ -466,24 +529,14 @@ def round_robin_pair_round(t: Tournament, r: Round, session):
     _save_pairing_state(t, state, session)
     round_index = max(r.number - 1, 0)
     pair_ids = _round_robin_pairs(order_ids, round_index)
-    table = t.start_table_number or 1
-    created = []
-    for pid1, pid2 in pair_ids:
-        if pid1 is None and pid2 is None:
-            continue
-        if pid1 is None or pid2 is None:
-            bye_player = pid1 or pid2
-            m = Match(round_id=r.id, table_number=table, player1_id=bye_player, player2_id=None)
-            _complete_bye(m, session)
-        else:
-            if secrets.randbelow(2) == 0:
-                pid1, pid2 = pid2, pid1
-            m = Match(round_id=r.id, table_number=table, player1_id=pid1, player2_id=pid2)
-        session.add(m)
-        created.append(m)
-        table += 1
-    session.commit()
-    return created
+    by_id = {p.id: p for p in players}
+    groups = []
+    for pair in pair_ids:
+        group = [by_id[pid] for pid in pair if pid is not None]
+        if len(group) == 2 and secrets.randbelow(2) == 0:
+            group.reverse()
+        groups.append(group)
+    return create_round_matches(t, r, groups, session)
 
 
 def pair_round(t: Tournament, r: Round, session):
@@ -496,7 +549,9 @@ def pair_round(t: Tournament, r: Round, session):
 def create_manual_pairings(t, r, groups, session):
     """Create a complete, non-repeating hand pairing for an impossible round."""
     players = session.query(TournamentPlayer).filter_by(tournament_id=t.id, dropped=False).all()
-    expected = {player.id for player in players}
+    granted = [p for p in players if supports_grants(t) and p.granted_byes >= r.number]
+    by_id = {p.id: p for p in players if p not in granted}
+    expected = set(by_id)
     flat = [player_id for group in groups for player_id in group]
     if len(flat) != len(set(flat)) or set(flat) != expected:
         raise ValueError('Every active player must be assigned exactly once.')
@@ -509,21 +564,12 @@ def create_manual_pairings(t, r, groups, session):
         for a, b in combinations(group, 2):
             if have_played(a, b, session, up_to_round_number=r.number - 1):
                 raise ValueError('A hand pairing cannot repeat a prior opponent.')
-    table = t.start_table_number or 1
-    created = []
-    for group in groups:
-        match = Match(round_id=r.id, table_number=table,
-                      player1_id=group[0],
-                      player2_id=group[1] if len(group) > 1 else None,
-                      player3_id=group[2] if len(group) > 2 else None,
-                      player4_id=group[3] if len(group) > 3 else None)
-        session.add(match)
-        if len(group) == 1 and group_size == 2:
-            _complete_bye(match, session)
-        created.append(match)
-        table += 1
-    session.commit()
-    return created
+    pods = [[by_id[pid] for pid in group] for group in groups]
+    if t.cube_owner_bye_exempt and any(len(g) == 1 and _is_owner(t, g[0]) for g in pods):
+        legal = _non_repeating_pairs(t, r, list(by_id.values()), session)
+        if not _is_owner(t, legal[-1][0]):
+            raise ValueError('The cube owner can play without a repeat.')
+    return create_round_matches(t, r, pods + [[p] for p in granted], session)
 
 
 def elimination_pairing_order(t, players, session):
@@ -575,7 +621,7 @@ def compute_standings(t: Tournament, session):
 
     matches = session.query(Match).join(Round).filter(Round.tournament_id==t.id).all()
     for m in matches:
-        if m.player2_id is None:  # bye -> counts as opponent with 33% for OMW/OGW via rules; we model as no opp
+        if m.player2_id is None:  # MTR Appendix C excludes byes from opponent averages.
             # Assign 3 points and 2-0-0 games already stored if completed
             if m.completed and m.result:
                 match_points[m.player1_id] += 3
