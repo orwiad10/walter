@@ -6,11 +6,12 @@
   <form method="post" class="form-stacked">
     <div class="form-field">
       <label for="email">Email</label>
-      <input id="email" name="email" type="email" required>
+      <input id="email" name="email" type="email" autocomplete="username" required>
     </div>
     <div class="form-field">
       <label for="password">Password</label>
-      <input id="password" name="password" type="password" required>
+      <input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="first-login-help">
+      <span class="field-help" id="first-login-help">Registered by an organizer? Leave the password blank on your first login to get a code by email.</span>
     </div>
     <div class="form-actions">
       <button class="btn" type="submit">Login</button>

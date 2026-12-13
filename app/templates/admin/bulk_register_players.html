@@ -4,60 +4,71 @@
   <div class="page-header__title">
     <span class="eyebrow">Tournament Tools</span>
     <h2>Bulk Register Players</h2>
-    <p class="page-description">Choose one tournament, find existing users quickly, and paste new player names in a clean two-step layout.</p>
+    <p class="page-description">Create new accounts with a unique email for each player. At first sign-in, players receive an email code to set their password.</p>
   </div>
 </section>
-<form method="post" class="panel-card stacked-form bulk-register-form">
-  <section class="form-section">
-    <h3>1. Tournament</h3>
-    <label>Tournament
-      <select name="tournament_id">
-        <option value="">-- Create players only --</option>
-        {% for t in tournaments %}
-          <option value="{{ t.id }}">{{ t.name }}</option>
-        {% endfor %}
-      </select>
-    </label>
-  </section>
-
-  <div class="form-grid two-column bulk-register-grid">
-    <section class="form-section">
-      <h3>2. Add Existing People</h3>
-      <label>Search existing people
-        <input type="search" id="bulk-player-search" placeholder="Type a name or email...">
-      </label>
-      <label>People
-        <select name="existing_user_ids" multiple size="12" class="multi-select" id="bulk-player-select">
-          {% for user in existing_users %}
-            <option value="{{ user.id }}">{{ user.name }}{% if user.email %} — {{ user.email }}{% endif %}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <span class="field-help">Hold Ctrl/Command or Shift to select multiple people. Existing people are added only when a tournament is selected.</span>
-    </section>
-
-    <section class="form-section">
-      <h3>3. Create New Players</h3>
-      <label>New player names (one per line)
-        <textarea name="names" rows="12" placeholder="Ada Lovelace&#10;Grace Hopper&#10;Katherine Johnson"></textarea>
-      </label>
-      <span class="field-help">New names create player records. If a tournament is selected, they are also added to it.</span>
-    </section>
+{% macro player_row(first='', last='', email='') %}
+<div class="bulk-player-row">
+  <label>First name
+    <input name="first_name" maxlength="80" value="{{ first }}" required>
+  </label>
+  <label>Last name
+    <input name="last_name" maxlength="80" value="{{ last }}" required>
+  </label>
+  <label>Email
+    <input name="email" type="email" maxlength="255" value="{{ email }}" required>
+  </label>
+  <button type="button" class="btn ghost" data-remove-player>Remove</button>
+</div>
+{% endmacro %}
+<form method="post" class="panel-card stacked-form bulk-register-form" autocomplete="off">
+  <label>Tournament (optional)
+    <select name="tournament_id">
+      <option value="">Create accounts only</option>
+      {% for t in tournaments %}
+        <option value="{{ t.id }}"{% if selected == t.id|string %} selected{% endif %}>{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <span class="field-help">If you choose a tournament, all new players will join it.</span>
+  </label>
+  <div class="section-heading">
+    <h3>New players</h3>
+    <span class="muted-text" id="player-count" aria-live="polite"></span>
   </div>
+  <div id="player-rows">
+    {% for first, last, email in rows %}{{ player_row(first, last, email) }}{% endfor %}
+  </div>
+  <template id="player-row">{{ player_row() }}</template>
   <div class="form-actions">
-    <button class="btn" type="submit">Register / Add Players</button>
+    <button class="btn secondary" type="button" id="add-player">+ Add player</button>
+    <button class="btn" type="submit">Register players</button>
   </div>
 </form>
 <script>
-const bulkPlayerSearch = document.getElementById('bulk-player-search');
-const bulkPlayerSelect = document.getElementById('bulk-player-select');
-if (bulkPlayerSearch && bulkPlayerSelect) {
-  bulkPlayerSearch.addEventListener('input', function(){
-    const query = bulkPlayerSearch.value.trim().toLowerCase();
-    Array.prototype.forEach.call(bulkPlayerSelect.options, function(option){
-      option.hidden = query && !option.text.toLowerCase().includes(query);
+(() => {
+  const rows = document.getElementById('player-rows');
+  function updateRows() {
+    const count = rows.children.length;
+    document.getElementById('player-count').textContent = count === 1 ? '1 player' : count + ' players';
+    rows.querySelectorAll('[data-remove-player]').forEach((button, index) => {
+      button.disabled = count === 1;
+      button.setAttribute('aria-label', 'Remove player ' + (index + 1));
     });
+  }
+  document.getElementById('add-player').addEventListener('click', () => {
+    rows.append(document.getElementById('player-row').content.cloneNode(true));
+    updateRows();
+    rows.lastElementChild.querySelector('input').focus();
   });
-}
+  rows.addEventListener('click', event => {
+    if (!event.target.matches('[data-remove-player]') || rows.children.length < 2) return;
+    const row = event.target.closest('.bulk-player-row');
+    const neighbor = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
+    updateRows();
+    neighbor.querySelector('input').focus();
+  });
+  updateRows();
+})();
 </script>
 {% endblock %}

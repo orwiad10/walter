@@ -8,9 +8,12 @@
 </section>
 <section class="panel-card">
   <h3>Send Registration Invite</h3>
-  <form method="post" class="form-grid two-column">
+  <form method="post" class="form-grid two-column invite-form">
     <label>Email
       <input type="email" name="email" required placeholder="player@example.com">
+    </label>
+    <label>Invited by
+      <input type="text" name="invited_by" maxlength="120" placeholder="Inviter’s name (optional)">
     </label>
     <div class="form-actions start-actions"><button class="btn" type="submit">Send Invite</button></div>
   </form>
@@ -18,12 +21,14 @@
 <section class="panel-card">
   <h3>Invite Log</h3>
   {% if invites %}
+  <div class="invite-log">
   <table class="table compact-table">
-    <thead><tr><th>Email</th><th>Status</th><th>Sent</th><th>Expires</th><th>Used</th><th>Admin</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Email</th><th>Invited by</th><th>Status</th><th>Sent</th><th>Expires</th><th>Used</th><th>Admin</th><th>Actions</th></tr></thead>
     <tbody>
       {% for invite in invites %}
       <tr>
         <td>{{ invite.email }}</td>
+        <td>{{ invite.invited_by or '—' }}</td>
         <td>{{ invite.status }}</td>
         <td>{{ invite.created_at }}</td>
         <td>{{ invite.expires_at or '-' }}</td>
@@ -34,6 +39,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="empty-state compact-empty">No registration invites have been sent yet.</p>
   {% endif %}

@@ -39,20 +39,16 @@
   </form>
 </section>
 
-<section class="panel-card">
-  <div class="section-heading">
-    <div>
-      <h3>Existing Leagues</h3>
-    </div>
-  </div>
-  {% if leagues %}
+{% macro league_cards(leagues) %}
   <div class="league-card-grid">
     {% for league in leagues %}
     <article class="league-card">
       <div>
-        <h3><a href="{{ url_for('league_detail', league_id=league.id) }}">{{ league.name }}{% if league.completed_at %} · Complete{% endif %}</a></h3>
+        <h3><a href="{{ url_for('league_detail', league_id=league.id) }}">{{ league.name }}</a></h3>
         <p class="muted-text">
-          {% if league.start_date or league.end_date %}
+          {% if league.completed_at %}
+            Completed {{ league.completed_at.date() }}
+          {% elif league.start_date or league.end_date %}
             {{ league.start_date or 'Open' }} → {{ league.end_date or 'Open' }}
           {% else %}
             Open date range
@@ -60,7 +56,7 @@
         </p>
       </div>
       <div class="form-actions start-actions">
-        {% if league.is_cube_league %}<a class="btn ghost" href="{{ url_for('league_cube_voting', league_id=league.id) }}">Cube voting</a>{% endif %}
+        {% if league.is_cube_league and not league.completed_at %}<a class="btn ghost" href="{{ url_for('league_cube_voting', league_id=league.id) }}">Cube voting</a>{% endif %}
         <a class="btn ghost" href="{{ url_for('league_detail', league_id=league.id) }}">Manage</a>
         {% if current_user.has_permission('tournaments.delete_leagues') %}
         <form method="post" action="{{ url_for('delete_league', league_id=league.id) }}" onsubmit="return confirm('Delete {{ league.name|e }}? This cannot be undone.');">
@@ -71,8 +67,21 @@
     </article>
     {% endfor %}
   </div>
+{% endmacro %}
+{% set active = leagues|rejectattr('completed_at')|list %}
+{% set completed = leagues|selectattr('completed_at')|sort(attribute='completed_at', reverse=true) %}
+<section class="panel-card">
+  <div class="section-heading"><h3>Active Leagues</h3></div>
+  {% if active %}
+    {{ league_cards(active) }}
   {% else %}
-  <p class="empty-state">No leagues have been created yet.</p>
+    <p class="empty-state">No active leagues.</p>
   {% endif %}
 </section>
+{% if completed %}
+<details class="panel-card completed-leagues">
+  <summary>Completed Leagues ({{ completed|length }})</summary>
+  {{ league_cards(completed) }}
+</details>
+{% endif %}
 {% endblock %}

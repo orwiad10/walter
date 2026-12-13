@@ -193,8 +193,7 @@ class Role(db.Model):
 
 class User(db.Model, UserMixin):
     id = db.Column(db.Integer, primary_key=True)
-    # Email and password are optional to allow admin bulk registration without
-    # requiring login credentials.
+    # Legacy players may have no email. Bulk-created players set a password by email.
     email = db.Column(db.String(255), unique=True, nullable=True)
     name = db.Column(db.String(120), nullable=False)
     first_name = db.Column(db.String(80), nullable=True)
@@ -601,7 +600,17 @@ class SiteSetting(db.Model):
     updated_by = db.relationship('User')
 
 
+class PasswordSetup(db.Model):
+    """A bulk-created account requires a verified password until this row is removed."""
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
+    code_hash = db.Column(db.String(64), nullable=True)
+    sent_at = db.Column(db.DateTime, nullable=True)
+    failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    user = db.relationship('User', backref=db.backref('password_setup', uselist=False, cascade='all, delete-orphan'))
+
+
 class RegistrationInvite(db.Model):
+    invited_by = db.Column(db.String(120), nullable=True)
     id = db.Column(db.Integer, primary_key=True)
     email = db.Column(db.String(255), nullable=False)
     token_hash = db.Column(db.String(64), unique=True, nullable=False)

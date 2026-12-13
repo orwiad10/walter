@@ -100,7 +100,9 @@ Administrators can inspect, override, revoke, or block Discord links from each u
 
 ## Account verification and invites
 
-Public account registration sends a one-time 6-digit verification PIN through Mailgun before creating the user account. Set these values in `config.yaml` before enabling public self-service registration:
+Public registration sends a verification link and a fallback PIN through Mailgun. **Bulk Register Players** creates new accounts with no password. These players enter their email and leave the password blank at first login to request a six-digit setup code. The code expires after `registration_pin_ttl_minutes` (default 15) or five wrong attempts. Configure Mailgun before using either workflow.
+
+Set the following values in `config.yaml` for email delivery and registration.
 
 ```yaml
 mailgun_api_key: key-your-mailgun-api-key
