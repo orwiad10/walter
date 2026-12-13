@@ -1,7 +1,7 @@
 # Walter Site Guide
 
 **Complete page-by-page documentation**  
-Version 1.0 · Generated 16 August 2026
+Version 1.1 · 13 December 2026
 
 ## About this guide
 
@@ -45,6 +45,12 @@ Lists the leagues in which the current user participates and links to league sta
 
 ### Tournament overview — `/t/<id>`
 The event hub. It shows format, structure, state, players, current round, join status, and organizer controls when authorized. Operational actions such as pairing, setting rounds, and draft seating appear under **Tournament Controls**. The separate **Information and Management** panel provides Print, Standings, Bracket (for cut events), Player Deck Lists, Logs, and Manage Players; permission-controlled actions remain visible only to authorized staff. Players can request to join, and staff can add or replace players, manage rounds, and complete the event.
+
+### Linked seating — tournament overview and `/t/<id>/players`
+
+Ask an administrator to enable linked seating for both tournament entries. Each active player sees a private six-digit code and an entry box. Share the code only with the intended partner. Either player can enter the other person’s code and choose **Link seats**. Both codes expire immediately. **Unlink seats** gives each player a new code. Five unsuccessful attempts require a one-minute wait.
+
+Links apply within one event. They keep partners beside each other in the draft and place their matches at nearby tables when possible. A link never chooses an opponent or changes a round already paired. If several links compete for adjacent tables, staff should check the final seating. Walter records no age, disability or reason for the request.
 
 ### Join link and QR code — `/t/<id>/join-link`, `/t/<id>/join-qr.png`
 The shareable registration page displays an event pass/link and a scannable PNG QR code. Organizers can distribute either to players. The QR endpoint is an image resource rather than an HTML page.
@@ -144,6 +150,10 @@ Central operations dashboard and administrative navigation. Access depends on gr
 ### New tournament — `/admin/tournaments/new`
 Creates Commander, Draft, or supported 60-card constructed events. Configure name, format, Swiss/elimination structure, dates, round settings, league, venue, registration, and timers as applicable.
 
+For **Draft**, mark **Cube Draft** and select the cube owner from the account search results. The owner must also be registered as a player. Selecting a name reserves table 1 for the event. If that table is already reserved at this venue, resolve the conflict before saving. The owner drafts at table 1, seat 1 and plays at table 1 in every round they reach. Use **Edit tournament** to assign the owner later, including for older cube events.
+
+Select **Avoid automatic byes** to keep the owner playing whenever a legal draw permits. With an odd field, Walter tries every other bye recipient before letting the owner sit out to avoid a repeat. An explicitly earned bye still applies.
+
 ### Edit tournament — `/admin/tournaments/<id>/edit`
 Updates tournament configuration. Be cautious changing structure or format after pairings/results exist.
 
@@ -159,6 +169,14 @@ Lifecycle actions. Complete freezes the ordinary event workflow; reopen restores
 ### Player and join-request actions
 `/t/<id>/join-requests/<request-id>/approve` and `/reject` resolve pending entries. `/t/<id>/players/add` registers a player directly and `/t/<id>/players/<player-id>/replace` swaps an entry while preserving event continuity where supported.
 
+### Tournament players — `/t/<id>/players`
+
+Open **Manage Players** and find the entrant’s roster card. For an earned invitational award, select one, two or three **Opening byes** and choose **Grant bye**. Confirm eligibility under the event’s invitation policy first. Only active players in two-player Swiss events qualify. The award starts with round one and cannot exceed the planned Swiss rounds. To revoke it before pairing, select **0 (revoke)** and **Update byes**. After pairing starts, only future rounds of a consecutive award can change. The action posts to `/t/<id>/players/<player-id>/byes`.
+
+A player with an opening bye still drafts. Each awarded round records a 2–0 win worth three match points, with no opponent added to tiebreaker averages. Walter pairs the rest of the field normally. An odd remaining field receives a separate automatic bye. See **Pairing algorithms** for round recommendations.
+
+Choose **Enable linked seating** separately for each partner. Only the players see their own codes. **Disable linked seating** ends the link and issues a fresh code to the other eligible player. Removal or replacement also clears the outgoing player’s link. Replacements do not inherit awards. Staff actions post to `/t/<id>/players/<player-id>/linked-seating`. Players link or unlink via `/t/<id>/linked-seating`.
+
 ### Round controls
 `/t/<id>/set-rounds` sets the planned count; `/pair-next-round` creates pairings; `/round/<round-id>/repair` rebuilds/fixes a round; `/round/<round-id>/delete` rolls it back. Verify results and backups before destructive round actions.
 
@@ -173,6 +191,8 @@ Lists all leagues and creates new standard or cube leagues.
 ### League detail — `/admin/leagues/<id>`
 Manages members, linked tournaments, manual results, scoring, play dates, and cube-league administration.
 
+Use **Mark league complete** to close league changes and cube voting, including Discord voting. The league remains visible with its standings and history. Completion leaves individual tournaments and the scheduled end date intact. Completed leagues are excluded from new tournament choices. **Reopen league** restores editing and previously open ballots. Both actions post to the league detail page.
+
 ### Delete league — `/admin/leagues/<id>/delete`
 Permanently removes the league subject to database constraints. Export or back up first.
 
@@ -183,6 +203,10 @@ Lists and creates event locations.
 
 ### Venue detail/update — `/admin/venues/<id>`, `/admin/venues/<id>/update`
 Views location details, tournament calendar, lost-and-found items, and editable venue fields.
+
+### Remove venue — `/admin/venues/<id>/delete`
+
+In **Venue Management**, choose **Remove venue** and confirm. This removes the venue and its scoped staff, grants and role assignments. Tournaments, artists, vendors and lost-and-found records remain in the database. Other venue associations stay intact. Detached lost-and-found records are no longer accessible through the removed venue’s page.
 
 ### Bulk add venue tournaments — `/admin/venues/<id>/tournaments/bulk-add`
 Creates multiple scheduled events for a venue from one form.
@@ -205,7 +229,7 @@ Changes item status/details, such as marking an item claimed.
 Searchable user roster with bulk-selection tools.
 
 ### User detail — `/admin/users/<id>`
-Shows account, roles/permissions, tournament associations, and administrative actions.
+Shows account, roles/permissions, tournament associations, and administrative actions. Under **API keys**, identify the integration by name, prefix and last use. **Revoke API key** invalidates that key immediately after confirmation. The full token is never displayed here. The action posts to `/admin/users/<id>/api-keys/<key-id>/revoke`.
 
 ### User actions
 `/admin/users/<id>/add` adds a user to an event; `/remove/<tournament-id>` removes that association; `/update` edits the account; `/delete` removes it. `/admin/users/bulk-delete` deletes a validated selection.
@@ -227,6 +251,13 @@ Toggles/records a judge break state for staffing visibility.
 
 ### Permissions — `/admin/permissions`
 Edits role permission assignments using the permission schema. Changes take effect across navigation and server-side authorization; preserve at least one viable administrator path.
+
+Default access for the tournament and administration controls follows the permission schema.
+
+- **Administrators, managers, venue judges and event head judges** have `tournaments.manage_cube_owner` and `tournaments.grant_byes`. Owner lookup also requires tournament management and user search. Bye grants use the event scope.
+- **Administrators** have `tournaments.manage_linked_seating` by default. Every standard role has `tournaments.link_seating` for its own eligible entries.
+- **Administrators and managers** have `leagues.complete` in managed leagues.
+- **Administrators** have `venues.delete`, `users.revoke_api_keys` and `admin.unblacklist`. Key revocation requires user management and respects administrator and hidden-account restrictions. Unblocking requires IP blacklist access.
 
 ### Registration invites — `/admin/registration-invites`
 Creates and lists invite/passcodes for controlled account creation or event onboarding. `/admin/registration-invites/<id>/revoke` invalidates one.
@@ -252,7 +283,7 @@ Administrative report queue. `/admin/reports/<id>/update` changes status/assignm
 Shows failed authentication activity for security review.
 
 ### IP blacklist — `/admin/security/ip-blacklist`
-Lists blocked addresses. `/toggle` enables/disables an entry and `/export` downloads the list. Verify shared/NAT addresses before blocking.
+Search by full or partial address to filter IP rows and fingerprints by source IP. **Unblacklist IP** includes associated fingerprints by default. Clear that checkbox to lift only the address block. **Unblacklist fingerprint** lifts a single browser block and leaves the IP unchanged. An active block of either kind still prevents access. Inactive rows remain for audit. The actions use `/admin/security/ip-blacklist/<id>/toggle` and `/admin/security/fingerprints/<id>/unblacklist`. **Export iptables Rules** includes all active addresses regardless of the search.
 
 ### Current connections — `/admin/current-connections`
 Shows recently tracked clients/connections. `/admin/current-connections/blacklist` adds a selected address to the blacklist.
@@ -287,7 +318,8 @@ Fetches an allowed Cube Cobra/Scryfall preview with host and size safeguards; us
 ## 14. Access and troubleshooting
 
 A **401** usually means the session or API credential is absent/invalid. A **403** means the identity lacks permission. A **404** may mean the object does not exist or is deliberately hidden. A **409** generally indicates a state conflict (for example, a vote limit or attempting to alter a result after another round exists). Never share passwords, one-time Discord passes, reset links, API keys, bot tokens, or backup encryption material.
-# Tournament result corrections and scoped staff
+
+## 15. Tournament result corrections and scoped staff
 
 Tournament administrators can use **Delete** beside a pairing's **Edit** link to remove an entered
 match result. A result can only be removed before the next round is paired. Once every report in a

@@ -1,0 +1,20 @@
+{% if seating_entry %}
+<section class="panel-card linked-seating">
+  <h3>Linked seating</h3>
+  {% if seating_peer %}
+    <p>Linked with <strong>{{ seating_peer.user.name }}</strong>.{% if seating_peer.dropped %} This player has dropped.{% endif %}</p>
+    <form method="post" action="{{ url_for('link_seating', tid=t.id) }}">
+      <button class="btn secondary" name="action" value="unlink">Unlink seats</button>
+    </form>
+  {% else %}
+    <p>Share your code <strong><code>{{ seating_entry.seating_code }}</code></strong> privately with your seating partner. Only one of you needs to enter a code.</p>
+    <form method="post" action="{{ url_for('link_seating', tid=t.id) }}" class="inline-form">
+      <label>Partner’s six-digit code
+        <input name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" size="6" autocomplete="off" required>
+      </label>
+      <button class="btn" type="submit">Link seats</button>
+    </form>
+  {% endif %}
+  <p class="form-help">We’ll seat you together for the draft and at nearby tables in future rounds whenever possible. Your opponents are chosen separately.</p>
+</section>
+{% endif %}

@@ -3,7 +3,7 @@
 <section class="page-header modern-hero">
   <div class="page-header__title">
     <span class="eyebrow">League Control</span>
-    <h2>{{ league.name }}</h2>
+    <h2>{{ league.name }}{% if league.completed_at %} · Complete{% endif %}</h2>
     <p class="page-description">
       {% if league.start_date or league.end_date %}
       {{ league.start_date or 'Open' }} → {{ league.end_date or 'Open' }} ·
@@ -12,6 +12,11 @@
     </p>
   </div>
   <div class="page-header__actions">
+    {% if current_user.has_permission('leagues.complete', 'league', league.id) %}
+    <form method="post">
+      <button class="btn" name="action" value="{{ 'reopen' if league.completed_at else 'complete' }}">{{ 'Reopen league' if league.completed_at else 'Mark league complete' }}</button>
+    </form>
+    {% endif %}
     <a class="btn" href="{{ url_for('league_settings', league_id=league.id) }}">Scoring Settings</a>
     {% if league.is_cube_league %}<a class="btn" href="{{ url_for('league_cube_voting', league_id=league.id) }}">Cube Voting</a>{% endif %}
     <a class="btn ghost" href="{{ url_for('leagues') }}">All Leagues</a>
@@ -33,6 +38,9 @@
 {% endif %}
 
 
+{% if league.completed_at %}
+<p class="panel-card">Completed on {{ league.completed_at.date() }}. Reopen to change settings, import results or resume voting.</p>
+{% else %}
 <details class="panel-card league-collapsible">
   <summary class="section-heading"><div><h3>League Settings</h3><p>Mark cube leagues to enable Cube Cobra previews, League Events, and member voting.</p></div></summary>
   <form method="post" class="modern-form grid-form">
@@ -120,6 +128,7 @@
 </details>
 {% endif %}
 
+{% endif %}
 <section class="stats-grid">
   <div class="stat-card"><span>Players</span><strong>{{ leaderboard|length }}</strong></div>
   <div class="stat-card"><span>Tournaments</span><strong>{{ league_tournament_ids|length }}</strong></div>
@@ -158,6 +167,7 @@
   {% endif %}
 </details>
 
+{% if not league.completed_at %}
 <section class="league-actions-grid">
   <details class="panel-card league-collapsible"><summary class="section-heading"><div><h3>Assign Players / Mass Add</h3></div></summary><form method="post" class="modern-form">
     <input type="hidden" name="action" value="add_players">
@@ -191,6 +201,7 @@
   </form></details>
 </section>
 
+{% endif %}
 <script>
 const leaguePlayerSearch = document.getElementById('league-player-search');
 const leaguePlayerSelect = document.getElementById('league-player-select');

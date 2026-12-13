@@ -1210,7 +1210,7 @@ ul.flashes {
   color: var(--brand-muted);
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1260px) {
   .menu-toggle {
     display: inline-flex;
   }
@@ -2769,9 +2769,38 @@ html[data-theme="dark"] .tournament-control-box .rounds-form {
   letter-spacing: 0.08em;
 }
 
+#cube-options:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+#cube-owner-search { max-width: 100%; }
+.player-roster-card .inline-form,
+.linked-seating .inline-form,
+.api-key-row,
+.blacklist-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.linked-seating .inline-form { align-items: flex-end; }
+.linked-seating label { display: grid; gap: 6px; }
+.linked-seating code {
+  font-size: 1.2rem;
+  letter-spacing: .1em;
+  white-space: nowrap;
+}
+.player-roster-card h4, .player-roster-card p { margin: 0; }
+.player-roster-card select { max-width: 100%; }
+.player-roster-card .btn { flex-shrink: 0; }
+.player-roster-card .inline-form span { font-size: .875rem; }
+.api-key-row { margin-block: 12px; }
+.api-key-row .btn { margin-left: auto; }
+
 .players-roster-grid {
   display:grid;
-  grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns:repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap:16px;
 }
 .player-roster-card {

@@ -8,7 +8,13 @@
   </div>
   <div class="form-actions"><a class="btn" href="{{ url_for('admin_export_ip_blacklist') }}">Export iptables Rules</a></div>
 </section>
-<table>
+<form method="get" class="blacklist-actions panel-card">
+  <label>Search blacklisted IPs <input type="search" name="q" value="{{ q }}" placeholder="Full or partial IP address"></label>
+  <button type="submit" class="btn">Search</button>
+  {% if q %}<a class="btn secondary" href="{{ url_for('admin_ip_blacklist') }}">Clear</a>{% endif %}
+</form>
+{% set can_unblock = current_user.has_permission('admin.unblacklist') %}
+<div class="responsive-table"><table>
   <tr><th>IP Address</th><th>Status</th><th>Reason</th><th>Created</th><th>Created By</th><th>Actions</th></tr>
   {% for item in ips %}
   <tr>
@@ -18,19 +24,24 @@
     <td>{{ item.created_at }}</td>
     <td>{{ item.created_by.name if item.created_by else '' }}</td>
     <td>
-      <form method="post" action="{{ url_for('admin_toggle_ip_blacklist', ip_id=item.id) }}" class="inline-form">
-        <button class="btn" type="submit">{{ 'Disable' if item.is_active else 'Enable' }}</button>
+      {% if can_unblock or not item.is_active %}
+      <form method="post" action="{{ url_for('admin_toggle_ip_blacklist', ip_id=item.id) }}" class="blacklist-actions">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="active" value="{{ 0 if item.is_active else 1 }}">
+        {% if item.is_active %}<label><input type="checkbox" name="include_fingerprints" value="1" checked> Include associated fingerprints</label>{% endif %}
+        <button class="btn" type="submit">{{ 'Unblacklist IP' if item.is_active else 'Blacklist IP' }}</button>
       </form>
+      {% endif %}
     </td>
   </tr>
   {% else %}
   <tr><td colspan="6">No blacklisted IP addresses.</td></tr>
   {% endfor %}
-</table>
+</table></div>
 <section class="panel-card">
   <div class="section-heading"><div><h3>Banned browser fingerprints</h3><p>Fingerprints are banned with their associated IP so the same browser remains blocked if its address changes.</p></div></div>
-  <table>
-    <tr><th>Fingerprint</th><th>Associated IP</th><th>Status</th><th>Reason</th><th>Created</th><th>Created By</th></tr>
+  <div class="responsive-table"><table>
+    <tr><th>Fingerprint</th><th>Associated IP</th><th>Status</th><th>Reason</th><th>Created</th><th>Created By</th><th>Actions</th></tr>
     {% for item in fingerprints %}
     <tr>
       <td><code>{{ item.fingerprint }}</code></td>
@@ -39,10 +50,18 @@
       <td>{{ item.reason or '' }}</td>
       <td>{{ item.created_at }}</td>
       <td>{{ item.created_by.name if item.created_by else '' }}</td>
+      <td>
+        {% if item.is_active and can_unblock %}
+        <form method="post" action="{{ url_for('admin_unblacklist_fingerprint', fingerprint_id=item.id) }}">
+          <input type="hidden" name="q" value="{{ q }}">
+          <button class="btn" type="submit">Unblacklist fingerprint</button>
+        </form>
+        {% endif %}
+      </td>
     </tr>
     {% else %}
-    <tr><td colspan="6">No banned browser fingerprints.</td></tr>
+    <tr><td colspan="7">No banned browser fingerprints.</td></tr>
     {% endfor %}
-  </table>
+  </table></div>
 </section>
 {% endblock %}

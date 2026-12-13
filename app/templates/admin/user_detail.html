@@ -8,6 +8,20 @@
 <h2>{{ user.name }}</h2>
 <p><a class="btn" href="{{ back_url }}">&larr; Back to Users</a></p>
 <p><a class="btn secondary" href="{{ url_for('admin_user_effective_permissions', uid=user.id) }}">Effective Permissions</a></p>
+{% if current_user.has_permission('users.revoke_api_keys') %}
+<section class="user-settings-section">
+  <h3>API keys</h3>
+  {% for key in user.api_keys if not key.revoked_at %}
+  <form method="post" class="api-key-row" action="{{ url_for('admin_revoke_api_key', uid=user.id, key_id=key.id) }}"
+        onsubmit="return confirm('Revoke this API key? Any integration using it will stop working.');">
+    <input type="hidden" name="q" value="{{ search_query }}">
+    <strong>{{ key.name }}</strong> <code>{{ key.prefix }}…</code>
+    <span>Last used {{ key.last_used_at or 'never' }}</span>
+    <button class="btn danger" type="submit">Revoke API key</button>
+  </form>
+  {% else %}<p>No active API keys.</p>{% endfor %}
+</section>
+{% endif %}
 <section class="user-settings-section">
   <h3>Account Details</h3>
   <form method="post" action="{{ url_for('admin_update_user', uid=user.id) }}" class="user-settings-form">

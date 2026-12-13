@@ -63,6 +63,187 @@
     "permissions": {
       "type": "object",
       "properties": {
+        "tournaments.manage_cube_owner": {
+          "type": "boolean",
+          "default": false,
+          "description": "Assign the cube owner and configure automatic bye exemption",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin",
+            "manager",
+            "venue judge",
+            "event head judge"
+          ],
+          "x-current-actions": [
+            "Assign the cube owner and configure automatic bye exemption"
+          ],
+          "x-routes": [
+            "/admin/tournaments/new",
+            "/admin/tournaments/<tid>/edit"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "tournaments.grant_byes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Grant or revoke earned opening Swiss byes",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin",
+            "manager",
+            "venue judge",
+            "event head judge"
+          ],
+          "x-current-actions": [
+            "Grant or revoke earned opening Swiss byes"
+          ],
+          "x-routes": [
+            "/t/<tid>/players/<player_id>/byes"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "tournaments.link_seating": {
+          "type": "boolean",
+          "default": false,
+          "description": "Link your seat to another eligible tournament player",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin",
+            "manager",
+            "venue judge",
+            "event head judge",
+            "floor judge",
+            "user"
+          ],
+          "x-current-actions": [
+            "Link your seat to another eligible tournament player"
+          ],
+          "x-routes": [
+            "/t/<tid>/linked-seating"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "tournaments.manage_linked_seating": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable or disable linked seating for a tournament player",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin"
+          ],
+          "x-current-actions": [
+            "Enable or disable linked seating for a tournament player"
+          ],
+          "x-routes": [
+            "/t/<tid>/players/<player_id>/linked-seating"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "leagues.complete": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mark leagues complete and reopen them",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin",
+            "manager"
+          ],
+          "x-current-actions": [
+            "Mark leagues complete and reopen them"
+          ],
+          "x-routes": [
+            "/admin/leagues/<league_id>"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "admin.unblacklist": {
+          "type": "boolean",
+          "default": false,
+          "description": "Unblacklist IP addresses and browser fingerprints",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin"
+          ],
+          "x-current-actions": [
+            "Unblacklist IP addresses and browser fingerprints"
+          ],
+          "x-routes": [
+            "/admin/security/ip-blacklist/<ip_id>/toggle",
+            "/admin/security/fingerprints/<fingerprint_id>/unblacklist"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "venues.delete": {
+          "type": "boolean",
+          "default": false,
+          "description": "Remove venues and detach their events",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin"
+          ],
+          "x-current-actions": [
+            "Remove venues and detach their events"
+          ],
+          "x-routes": [
+            "/admin/venues/<venue_id>/delete"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "users.revoke_api_keys": {
+          "type": "boolean",
+          "default": false,
+          "description": "Revoke API keys in User Management",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin"
+          ],
+          "x-current-actions": [
+            "Revoke API keys in User Management"
+          ],
+          "x-routes": [
+            "/admin/users/<uid>/api-keys/<key_id>/revoke"
+          ],
+          "x-methods": [
+            "POST"
+          ]
+        },
+        "matches.report_all": {
+          "type": "boolean",
+          "default": false,
+          "description": "View and report every match in a round",
+          "x-assignment-status": "assigned",
+          "x-current-roles": [
+            "admin",
+            "manager",
+            "venue judge",
+            "event head judge"
+          ],
+          "x-current-actions": [
+            "View and report every match in a round"
+          ],
+          "x-routes": [
+            "/t/<tid>/round/<rid>",
+            "/match/<mid>"
+          ],
+          "x-methods": [
+            "GET",
+            "POST"
+          ]
+        },
         "tournaments.manage": {
           "type": "boolean",
           "default": false,
@@ -721,10 +902,13 @@
       "admin.panel",
       "admin.permissions",
       "admin.site_settings",
+      "admin.unblacklist",
       "decks.manage_self",
       "decks.view",
+      "leagues.complete",
       "leagues.cube_vote",
       "leagues.view",
+      "matches.report_all",
       "matches.report_self",
       "media.view",
       "messages.use",
@@ -732,13 +916,19 @@
       "tournaments.approve_join",
       "tournaments.bulk_manage",
       "tournaments.delete_leagues",
+      "tournaments.grant_byes",
       "tournaments.join",
+      "tournaments.link_seating",
       "tournaments.manage",
+      "tournaments.manage_cube_owner",
+      "tournaments.manage_linked_seating",
       "tournaments.view_self",
       "users.manage",
       "users.manage_admins",
+      "users.revoke_api_keys",
       "users.search",
       "users.view_hidden",
+      "venues.delete",
       "venues.manage"
     ],
     "manager": [
@@ -748,14 +938,19 @@
       "accounts.register",
       "decks.manage_self",
       "decks.view",
+      "leagues.complete",
       "leagues.cube_vote",
       "leagues.view",
+      "matches.report_all",
       "matches.report_self",
       "media.view",
       "messages.use",
       "reports.submit",
       "tournaments.approve_join",
+      "tournaments.grant_byes",
+      "tournaments.link_seating",
       "tournaments.manage",
+      "tournaments.manage_cube_owner",
       "tournaments.view_self",
       "users.manage",
       "users.search",
@@ -769,12 +964,16 @@
       "decks.view",
       "leagues.cube_vote",
       "leagues.view",
+      "matches.report_all",
       "matches.report_self",
       "media.view",
       "messages.use",
       "reports.submit",
       "tournaments.approve_join",
+      "tournaments.grant_byes",
+      "tournaments.link_seating",
       "tournaments.manage",
+      "tournaments.manage_cube_owner",
       "tournaments.view_self",
       "users.manage",
       "users.search",
@@ -788,12 +987,16 @@
       "decks.view",
       "leagues.cube_vote",
       "leagues.view",
+      "matches.report_all",
       "matches.report_self",
       "media.view",
       "messages.use",
       "reports.submit",
       "tournaments.approve_join",
+      "tournaments.grant_byes",
+      "tournaments.link_seating",
       "tournaments.manage",
+      "tournaments.manage_cube_owner",
       "tournaments.view_self",
       "users.manage",
       "users.search",
@@ -811,6 +1014,7 @@
       "messages.use",
       "reports.submit",
       "tournaments.approve_join",
+      "tournaments.link_seating",
       "tournaments.view_self",
       "users.manage"
     ],
@@ -826,6 +1030,7 @@
       "messages.use",
       "reports.submit",
       "tournaments.join",
+      "tournaments.link_seating",
       "tournaments.view_self"
     ]
   },

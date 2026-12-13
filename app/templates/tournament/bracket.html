@@ -7,7 +7,7 @@
 <div class="bracket">
   {% for r in rounds %}
   <div class="round">
-    {% for m in r.matches|sort(attribute='table_number') %}
+    {% for m in r.matches|sort(attribute='id') %}
     <div class="match">
         {% if t.format == 'Commander' %}
           {% set players = [
