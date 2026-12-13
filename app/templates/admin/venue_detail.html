@@ -7,6 +7,9 @@
   </div>
   <div class="page-header__actions">
     <a class="btn secondary" href="{{ url_for('venue_management') }}">All Venues</a>
+    {% if current_user.has_permission('tournaments.manage') %}
+      <a class="btn secondary" href="{{ url_for('schedule', venue_id=venue.id) }}">View schedule</a>
+    {% endif %}
     {% if current_user.has_permission('venues.manage', 'venue', venue.id) %}
     <a class="btn secondary" href="{{ url_for('vendor_management') }}">Vendors</a>
     <a class="btn secondary" href="{{ url_for('artist_management') }}">Artists</a>

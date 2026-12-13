@@ -1,20 +1,52 @@
 {% extends 'base.html' %}
 {% block content %}
-<h2>Tournament Schedule</h2>
-<div class="toolbar">
-  <a class="btn" href="{{ url_for('export_schedule_csv') }}">Export CSV</a>
-  <button class="btn" type="button" onclick="window.print()">Print</button>
-</div>
-<table class="table center-table">
-  <thead><tr><th>Name</th><th>Start</th><th>End (estimated)</th></tr></thead>
-  <tbody>
-  {% for e in entries %}
-    <tr>
-      <td>{{ e.t.name }}</td>
-      <td>{{ e.start if e.start else 'N/A' }}</td>
-      <td>{{ e.end if e.end else 'N/A' }}</td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
+<section class="page-header">
+  <div class="page-header__title">
+    <span class="eyebrow">Tournament Tools</span>
+    <h2>Tournament Schedule</h2>
+    <p class="page-description">Upcoming and ongoing events by venue. Events leave the schedule when marked complete or at their estimated end.</p>
+  </div>
+  <div class="page-header__actions schedule-actions">
+    <button class="btn secondary" type="button" onclick="window.print()">Print</button>
+    {% if not selected and schedules %}
+      <a class="btn" href="{{ url_for('export_schedule_csv') }}">Export all venues</a>
+    {% endif %}
+  </div>
+</section>
+<form method="get" class="panel-card compact-form schedule-actions">
+  <label for="schedule-venue">Venue</label>
+  <select id="schedule-venue" name="venue_id">
+    <option value="">All venues</option>
+    {% for key, name in venues.items() %}
+      <option value="{{ key }}"{% if key == selected %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">View schedule</button>
+</form>
+{% for key, entries in schedules.items() %}
+<section class="panel-card venue-schedule">
+  <div class="section-heading">
+    <h3>{{ venues[key] }}</h3>
+    <div class="form-actions schedule-actions">
+      {% if not selected %}<a class="btn ghost" href="{{ url_for('schedule', venue_id=key) }}">View only this venue</a>{% endif %}
+      <a class="btn secondary" href="{{ url_for('export_schedule_csv', venue_id=key) }}">Export CSV</a>
+    </div>
+  </div>
+  <table class="table">
+    <thead><tr><th>Tournament</th><th>Start</th><th>Estimated end</th></tr></thead>
+    <tbody>
+    {% for e in entries %}
+      <tr>
+        <td><a href="{{ url_for('view_tournament', tid=e.t.id) }}">{{ e.t.name }}</a></td>
+        {% for time in [e.start, e.end] %}
+          <td><time datetime="{{ time.isoformat() }}">{{ time.strftime('%b %d, %Y') }}<br>{{ time.strftime('%I:%M %p').lstrip('0') }}</time></td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% else %}
+  <p class="panel-card empty-state">No upcoming or ongoing events{% if selected %} for {{ venues[selected] }}{% endif %}.</p>
+{% endfor %}
 {% endblock %}

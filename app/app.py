@@ -46,7 +46,8 @@ from collections import OrderedDict
 from urllib.parse import urlparse
 from html.parser import HTMLParser
 from sqlalchemy import inspect, text, or_
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import selectinload
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -463,6 +464,7 @@ def create_app():
             BlacklistedIP,
             BlacklistedFingerprint,
             PasswordResetToken,
+            PasswordSetup,
             SiteSetting,
             RegistrationInvite,
             Venue,
@@ -548,6 +550,10 @@ def create_app():
             PasswordResetToken.__table__.create(bind=db.engine, checkfirst=True)
             SiteSetting.__table__.create(bind=db.engine, checkfirst=True)
             RegistrationInvite.__table__.create(bind=db.engine, checkfirst=True)
+            PasswordSetup.__table__.create(bind=db.engine, checkfirst=True)
+            if 'invited_by' not in {c['name'] for c in inspect(db.engine).get_columns('registration_invite')}:
+                db.session.execute(text('ALTER TABLE registration_invite ADD COLUMN invited_by VARCHAR(120)'))
+                db.session.commit()
             Venue.__table__.create(bind=db.engine, checkfirst=True)
             Vendor.__table__.create(bind=db.engine, checkfirst=True)
             ArtistProfile.__table__.create(bind=db.engine, checkfirst=True)
@@ -710,6 +716,7 @@ def create_app():
         BlacklistedIP,
         BlacklistedFingerprint,
         PasswordResetToken,
+        PasswordSetup,
         SiteSetting,
         RegistrationInvite,
         Venue,
@@ -1438,14 +1445,90 @@ def create_app():
             return redirect(url_for('register'))
         return _complete_pending_registration(pending)
 
+    def setup_code_hash(user, code):
+        return _hash_reset_token(f'password-setup:{user.id}:{user.email}:{code}')
+
+    def locked_password_setup(email):
+        # Read current state under a lock so simultaneous requests share the attempt limit.
+        pair = (db.session.query(User, PasswordSetup).join(PasswordSetup, PasswordSetup.user_id == User.id)
+                .filter(User.email == email).populate_existing().with_for_update().first())
+        if not pair or pair.User.locked_at or not pair.User.has_permission('accounts.authenticate'):
+            return None, None
+        return pair
+
+    def request_setup_code(email):
+        user, setup = locked_password_setup(email)
+        now = utc_now()
+        if setup and (not setup.sent_at or setup.sent_at <= now - timedelta(minutes=1)):
+            code = f'{secrets.randbelow(1000000):06d}'
+            ttl = app.config['REGISTRATION_PIN_TTL_MINUTES']
+            try:
+                _send_mailgun_email(
+                    user.email, 'Set your Walter password',
+                    f'Your one-time Walter authentication code is {code}.\n\n'
+                    f'Enter it on the password setup page within {ttl} minutes. '
+                    'If you did not request this code, you can ignore this email.',
+                )
+            except Exception:
+                db.session.rollback()
+                _safe_log_site('password_setup_request', 'failure', 'mail delivery failed')
+                flash('We could not send your code. Try again or contact an administrator.', 'error')
+                return redirect(url_for('login'))
+            setup.sent_at = now
+            setup.code_hash = setup_code_hash(user, code)
+            setup.failed_attempts = 0
+            db.session.commit()
+            _safe_log_site('password_setup_request', 'success', f'user_id={user.id}')
+        elif setup and request.form.get('action') == 'resend':
+            flash('Please wait one minute between codes. Check your inbox for the last email.', 'info')
+        session['setup_email'] = email
+        return redirect(url_for('password_setup'))
+
+    @app.route('/password-reset/code', methods=['GET', 'POST'])
+    def password_setup():
+        email = session.get('setup_email')
+        if not email:
+            return redirect(url_for('login'))
+        if request.method == 'POST':
+            if request.form.get('action') == 'resend':
+                return request_setup_code(email)
+            code = request.form.get('code', '').strip()
+            password = request.form.get('password', '')
+            confirm = request.form.get('password_confirm', '')
+            user, setup = locked_password_setup(email)
+            ttl = timedelta(minutes=app.config['REGISTRATION_PIN_TTL_MINUTES'])
+            if (not setup or not setup.code_hash or not setup.sent_at or setup.sent_at + ttl <= utc_now()
+                    or setup.failed_attempts >= 5):
+                flash('This code is unavailable or expired. Request a new code.', 'error')
+            elif not re.fullmatch('[0-9]{6}', code) or not secrets.compare_digest(
+                    setup.code_hash, setup_code_hash(user, code)):
+                setup.failed_attempts += 1
+                db.session.commit()
+                if setup.failed_attempts >= 5:
+                    flash('Incorrect code. All five attempts have been used. Request a new code.', 'error')
+                else:
+                    flash('Incorrect code. Check the latest email and try again.', 'error')
+            elif not password or password != confirm:
+                flash('Enter a new password and confirm it with the same password.', 'error')
+            else:
+                user.set_password(password)
+                user.generate_keys(password)
+                user.password_setup = None
+                db.session.commit()
+                session.pop('setup_email', None)
+                _safe_log_site('password_setup', 'success', f'user_id={user.id}')
+                flash('Password set. Sign in with your new password.', 'success')
+                return redirect(url_for('login'))
+        return render_template('password_reset_form.html', setup_email=email)
+
     @app.route('/login', methods=['GET','POST'])
     def login():
         next_url = request.args.get('next')
         if request.method == 'POST':
             email = request.form['email'].strip().lower()
-            password = request.form['password']
+            password = request.form.get('password', '')
             from .models import User
-            u = db.session.query(User).filter_by(email=email).first()
+            u = db.session.query(User).filter_by(email=email).first() if email else None
             if u and u.locked_at:
                 flash("Account locked. Use password reset or contact an administrator.", "error")
                 try:
@@ -1460,6 +1543,8 @@ def create_app():
                     )
                 _safe_log_site('login', 'failure', 'account locked')
                 return render_template('login.html')
+            if email and (not password or (u and u.password_setup)):
+                return request_setup_code(email)
             if u and u.check_password(password):
                 if not u.has_permission('accounts.authenticate'):
                     _safe_log_site('login', 'failure', 'missing accounts.authenticate')
@@ -1467,6 +1552,7 @@ def create_app():
                 u.failed_login_count = 0
                 u.lock_reason = None
                 db.session.commit()
+                session.pop('setup_email', None)
                 session.permanent = True
                 login_user(u, remember=True, duration=timedelta(days=UNLIMITED_LOGIN_SESSION_DAYS))
                 try:
@@ -1506,6 +1592,8 @@ def create_app():
         if request.method == 'POST':
             email = request.form.get('email', '').strip().lower()
             user = db.session.query(User).filter_by(email=email).first() if email else None
+            if user and user.password_setup:
+                return request_setup_code(email)
             if user and user.email:
                 try:
                     token = _create_password_reset_token(user)
@@ -1531,7 +1619,7 @@ def create_app():
             log_site('password_reset', 'failure', f'invalid or expired token; ip={_client_ip()}')
             flash('Password reset link is invalid or expired.', 'error')
             return redirect(url_for('password_reset_request'))
-        if reset.user.locked_at or not reset.user.has_permission('accounts.authenticate'):
+        if reset.user.password_setup or reset.user.locked_at or not reset.user.has_permission('accounts.authenticate'):
             abort(403)
         if request.method == 'POST':
             password = request.form.get('password', '')
@@ -1595,6 +1683,7 @@ def create_app():
     @login_required
     def logout():
         session.pop('private_key', None)
+        session.pop('setup_email', None)
         logout_user()
         log_site('logout', 'success')
         return redirect(url_for('index'))
@@ -3601,6 +3690,7 @@ def create_app():
         league_play_date_cubes = db.session.query(LeaguePlayDateCube).order_by(LeaguePlayDateCube.id).all()
         league_cube_votes = db.session.query(LeagueCubeVote).order_by(LeagueCubeVote.id).all()
         registration_invites = db.session.query(RegistrationInvite).order_by(RegistrationInvite.id).all()
+        setup_ids = {row.user_id for row in db.session.query(PasswordSetup.user_id)}
         scope_assignments = db.session.query(ScopeAssignment).order_by(ScopeAssignment.id).all()
         permission_grants = db.session.query(PermissionGrant).order_by(PermissionGrant.id).all()
 
@@ -3626,6 +3716,7 @@ def create_app():
                     'first_name': u.first_name,
                     'last_name': u.last_name,
                     'password_hash': u.password_hash,
+                    'needs_password_setup': u.id in setup_ids,
                     'salt': u.salt,
                     'is_admin': bool(u.is_admin),
                     'created_at': iso_datetime(u.created_at),
@@ -3842,6 +3933,7 @@ def create_app():
                 {
                     'id': i.id, 'email': i.email, 'token_hash': i.token_hash,
                     'created_by_id': i.created_by_id, 'created_at': iso_datetime(i.created_at),
+                    'invited_by': i.invited_by,
                     'expires_at': iso_datetime(i.expires_at), 'used_at': iso_datetime(i.used_at),
                     'used_by_id': i.used_by_id, 'status': i.status,
                 } for i in registration_invites
@@ -3982,6 +4074,11 @@ def create_app():
                 user.email = email
                 _set_user_name_parts(user, item.get('first_name'), item.get('last_name'), name)
                 user.password_hash = item.get('password_hash')
+                # Restore the first-login requirement, never a live email code.
+                if item.get('needs_password_setup'):
+                    user.password_setup = PasswordSetup(failed_attempts=0, sent_at=None, code_hash=None)
+                elif not is_new and 'needs_password_setup' in item:
+                    user.password_setup = None
                 user.salt = item.get('salt')
                 user.is_admin = bool(item.get('is_admin'))
                 user.created_at = parse_iso_datetime(item.get('created_at')) or user.created_at
@@ -4189,6 +4286,7 @@ def create_app():
             if overwrite or is_new:
                 invite.email = email
                 invite.created_by = creator
+                invite.invited_by = item.get('invited_by')
                 invite.created_at = parse_iso_datetime(item.get('created_at')) or invite.created_at
                 invite.expires_at = parse_iso_datetime(item.get('expires_at'))
                 invite.used_at = parse_iso_datetime(item.get('used_at'))
@@ -5755,37 +5853,57 @@ def create_app():
             owned_cubes=owned_cubes,
         )
 
+    def venue_schedules():
+        selected = request.args.get('venue_id', '')
+        venues = {str(v.id): v.name for v in db.session.query(Venue).order_by(Venue.name, Venue.id)}
+        venues['unassigned'] = 'No venue assigned'
+        if selected and selected not in venues:
+            abort(404)
+        query = db.session.query(Tournament).filter(
+            Tournament.start_time.isnot(None), Tournament.ended_at.is_(None),
+            Tournament.manually_completed.isnot(True),
+        )
+        if selected:
+            venue_id = None if selected == 'unassigned' else int(selected)
+            query = query.filter_by(venue_id=venue_id)
+        # Keep in-progress events through their estimated end. Do not archive
+        # tournaments or change their results when they leave the schedule.
+        now = utc_now()
+        schedules = {key: [] for key in venues}
+        for t in query.options(selectinload(Tournament.players)).order_by(Tournament.start_time, Tournament.id):
+            end = estimate_end_time(t)
+            if end > now:
+                key = str(t.venue_id) if t.venue_id else 'unassigned'
+                schedules[key].append({'t': t, 'start': t.start_time, 'end': end})
+        return venues, selected, {k: rows for k, rows in schedules.items() if rows}
+
     @app.route('/admin/schedule')
     def schedule():
         require_permission('tournaments.manage')
-        tournaments = db.session.query(Tournament).order_by(Tournament.start_time).all()
-        entries = []
-        for t in tournaments:
-            entries.append({'t': t, 'start': t.start_time, 'end': estimate_end_time(t)})
-        return render_template('admin/schedule.html', entries=entries)
+        venues, selected, schedules = venue_schedules()
+        return render_template('admin/schedule.html', venues=venues, selected=selected, schedules=schedules)
 
     @app.route('/admin/schedule/export.csv')
     @login_required
     def export_schedule_csv():
         require_permission('tournaments.manage')
-        tournaments = db.session.query(Tournament).order_by(Tournament.start_time).all()
+        venues, selected, schedules = venue_schedules()
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(['Tournament', 'Format', 'Rules Enforcement Level', 'Start Time', 'Estimated End'])
-        for t in tournaments:
-            est_end = estimate_end_time(t)
-            writer.writerow([
-                t.name,
-                'Draft (Cube)' if t.format == 'Draft' and t.is_cube else t.format,
-                t.rules_enforcement_level,
-                t.start_time.isoformat() if t.start_time else '',
-                est_end.isoformat() if est_end else '',
-            ])
-        output.seek(0)
+        writer.writerow(['Venue', 'Tournament', 'Format', 'Rules Enforcement Level', 'Start Time', 'Estimated End'])
+        for key, entries in schedules.items():
+            for entry in entries:
+                t = entry['t']
+                writer.writerow([
+                    venues[key], t.name,
+                    'Draft (Cube)' if t.format == 'Draft' and t.is_cube else t.format,
+                    t.rules_enforcement_level, entry['start'].isoformat(), entry['end'].isoformat(),
+                ])
+        filename = f'schedule-{selected}.csv' if selected else 'schedule.csv'
         return Response(
             output.getvalue(),
             mimetype='text/csv',
-            headers={'Content-Disposition': 'attachment; filename=schedule.csv'},
+            headers={'Content-Disposition': f'attachment; filename={filename}'},
         )
 
     @app.route('/admin/register-player', methods=['GET', 'POST'])
@@ -5827,55 +5945,72 @@ def create_app():
     @app.route('/admin/bulk-register', methods=['GET', 'POST'])
     def admin_bulk_register():
         require_permission('tournaments.manage')
-        from .models import User, Tournament, TournamentPlayer, Role
-        tournaments = db.session.query(Tournament).order_by(Tournament.created_at.desc()).all()
-        existing_users = db.session.query(User).order_by(User.name).all()
-        if request.method == 'POST':
-            tournament_id = request.form.get('tournament_id')
-            selected_user_ids = request.form.getlist('existing_user_ids')
-            names_raw = request.form.get('names', '')
-            count = 0
-            added_existing = 0
-            existing_tournament_user_ids = set()
-            if tournament_id:
-                existing_tournament_user_ids = {
-                    row.user_id
-                    for row in db.session.query(TournamentPlayer).filter_by(tournament_id=int(tournament_id)).all()
-                }
-            for user_id_raw in selected_user_ids:
-                if not tournament_id:
-                    continue
-                try:
-                    user_id = int(user_id_raw)
-                except ValueError:
-                    continue
-                if user_id in existing_tournament_user_ids:
-                    continue
-                if not db.session.get(User, user_id):
-                    continue
-                db.session.add(TournamentPlayer(tournament_id=int(tournament_id), user_id=user_id))
-                existing_tournament_user_ids.add(user_id)
-                added_existing += 1
-            for line in names_raw.splitlines():
-                name = line.strip()
-                if not name:
-                    continue
-                role_user = db.session.query(Role).filter_by(name='user').first()
-                u = User(name=name, role=role_user)
-                _set_user_name_parts(u, fallback_name=name)
-                db.session.add(u)
-                db.session.flush()
-                if tournament_id:
-                    tp = TournamentPlayer(tournament_id=int(tournament_id), user_id=u.id)
-                    db.session.add(tp)
-                count += 1
+        selected = request.form.get('tournament_id', '')
+        rows = []
+
+        def show_form(error=None):
+            if error:
+                flash(error, 'error')
+            tournaments = (db.session.query(Tournament)
+                           .filter(Tournament.ended_at.is_(None), Tournament.manually_completed.isnot(True))
+                           .order_by(Tournament.created_at.desc()).all())
+            return render_template('admin/bulk_register_players.html', tournaments=tournaments,
+                                   rows=rows or [('', '', '')], selected=selected)
+
+        if request.method == 'GET':
+            return show_form()
+        columns = [request.form.getlist(field) for field in ('first_name', 'last_name', 'email')]
+        if len({len(column) for column in columns}) != 1:
+            return show_form('Each row must have a first name, last name and email.')
+        rows = [(first.strip(), last.strip(), email.strip().lower()) for first, last, email in zip(*columns)]
+        if not rows:
+            return show_form('Enter at least one new player.')
+        emails = set()
+        for number, (first, last, email) in enumerate(rows, 1):
+            if not first or not last or not email:
+                return show_form(f'Row {number} needs a first name, last name and email.')
+            if len(first) > 80 or len(last) > 80 or len(first) + len(last) > 119:
+                return show_form(f'Row {number} exceeds 80 characters per name or 120 for the full name.')
+            if len(email) > 255 or not re.fullmatch(r'[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+', email):
+                return show_form(f'Row {number} needs a valid email address.')
+            if email in emails:
+                return show_form(f'Row {number} repeats an email address in this batch.')
+            emails.add(email)
+
+        existing = {email.lower() for email, in db.session.query(User.email).filter(User.email.in_(emails))}
+        for number, (_, _, email) in enumerate(rows, 1):
+            if email in existing:
+                return show_form(f'Row {number} uses an email already registered. Remove it or change the address.')
+
+        tournament = None
+        if selected:
+            tid = request.form.get('tournament_id', type=int)
+            tournament = db.session.get(Tournament, tid, with_for_update=True) if tid else None
+            if not tournament or tournament_is_complete(tournament):
+                return show_form('Choose an active tournament or create accounts only.')
+            if not tournament_has_capacity(tournament, slots=len(rows)):
+                return show_form('This tournament does not have room for the entire batch.')
+
+        role = db.session.query(Role).filter_by(name='user').one()
+        try:
+            for first, last, email in rows:
+                player = User(email=email, role=role, password_setup=PasswordSetup())
+                _set_user_name_parts(player, first, last)
+                db.session.add(player)
+                if tournament:
+                    db.session.add(TournamentPlayer(tournament=tournament, user=player))
             db.session.commit()
-            if tournament_id:
-                log_tournament(int(tournament_id), 'add_player', 'bulk', f'new={count}; existing={added_existing}')
-            log_site('bulk_register', 'success', f'new={count}; existing={added_existing}')
-            flash(f"Registered {count} new players and added {added_existing} existing players.", "success")
-            return redirect(url_for('admin_bulk_register'))
-        return render_template('admin/bulk_register_players.html', tournaments=tournaments, existing_users=existing_users)
+        except IntegrityError:
+            db.session.rollback()
+            return show_form('No accounts were created. Check for an email that was just registered.')
+
+        count = len(rows)
+        if tournament:
+            log_tournament(tournament.id, 'add_player', 'bulk', f'new={count}')
+        log_site('bulk_register', 'success', f'new={count}')
+        flash(f'Created {count} player account{"s" if count != 1 else ""}. '
+              'Players can now request their first sign-in code by email.', 'success')
+        return redirect(url_for('admin_bulk_register'))
 
     @app.route('/admin/site-settings', methods=['GET', 'POST'])
     @login_required
@@ -5913,14 +6048,18 @@ def create_app():
         require_permission('admin.site_settings')
         if request.method == 'POST':
             email = request.form.get('email', '').strip().lower()
+            invited_by = request.form.get('invited_by', '').strip()
             if not email:
                 flash('Invite email is required.', 'error')
+            elif len(invited_by) > 120:
+                flash('Invited by must be 120 characters or fewer.', 'error')
             elif db.session.query(User).filter_by(email=email).first():
                 flash('That email already belongs to a user.', 'error')
             else:
                 token = secrets.token_urlsafe(32)
                 invite = RegistrationInvite(
                     email=email,
+                    invited_by=invited_by or None,
                     token_hash=_hash_registration_token(token),
                     created_by_id=current_user.id,
                     expires_at=datetime.utcnow() + timedelta(days=app.config.get('REGISTRATION_INVITE_TTL_DAYS', 14)),

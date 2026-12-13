@@ -697,7 +697,7 @@ def test_pair_round_automatically_reports_bye(session):
     assert bye.completed is True
     assert (bye.result.player1_wins, bye.result.player2_wins) == (2, 0)
 
-def test_bulk_register_adds_existing_users(client, session):
+def test_bulk_register_creates_new_accounts_only(client, session):
     manager_role = session.query(Role).filter_by(name='manager').one()
     user_role = session.query(Role).filter_by(name='user').one()
     manager = User(email='manager-bulk@example.com', name='Bulk Manager', role=manager_role)
@@ -715,7 +715,9 @@ def test_bulk_register_adds_existing_users(client, session):
             data={
                 'tournament_id': str(tournament.id),
                 'existing_user_ids': [str(existing_one.id), str(existing_two.id)],
-                'names': 'New Person',
+                'first_name': ['New', 'Second'],
+                'last_name': ['Person', 'Player'],
+                'email': [' New@Example.com ', 'second@example.com'],
             },
             follow_redirects=True,
         )
@@ -725,10 +727,16 @@ def test_bulk_register_adds_existing_users(client, session):
         entry.user_id
         for entry in session.query(TournamentPlayer).filter_by(tournament_id=tournament.id).all()
     }
-    assert existing_one.id in tournament_player_ids
-    assert existing_two.id in tournament_player_ids
+    assert existing_one.id not in tournament_player_ids
+    assert existing_two.id not in tournament_player_ids
     new_user = session.query(User).filter_by(name='New Person').one()
-    assert new_user.id in tournament_player_ids
+    other = session.query(User).filter_by(email='second@example.com').one()
+    assert tournament_player_ids == {new_user.id, other.id}
+    assert (new_user.first_name, new_user.last_name, new_user.email) == ('New', 'Person', 'new@example.com')
+    assert new_user.password_setup and other.password_setup
+    assert not new_user.password_hash and not other.password_hash
+    assert b'existing_user_ids' not in response.data
+    assert b'Add player' in response.data
 
 
 def test_bulk_edit_tournament_controls_stay_bound_to_bulk_form(client, session):

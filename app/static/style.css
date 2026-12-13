@@ -2177,17 +2177,68 @@ ul.flashes {
   }
 }
 
-/* Bulk player registration alignment */
-.bulk-register-grid {
-  align-items: start;
+.completed-leagues > summary {
+  font-weight: 700;
+  cursor: pointer;
 }
-.bulk-register-grid label,
+.completed-leagues[open] > summary { margin-bottom: 18px; }
+.bulk-player-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr auto;
+  gap: 14px;
+  align-items: end;
+  padding-block: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+.password-reset-card { overflow-wrap: anywhere; }
+.password-reset-card .stacked-form label,
+.invite-form label,
+.bulk-register-form label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.password-reset-card input, .invite-form input,
+.bulk-register-form input, .bulk-register-form select, #schedule-venue {
+  min-width: 0;
+  max-width: 100%;
+}
+.bulk-register-form .section-heading { margin-bottom: 0; }
+.bulk-player-row button:disabled { visibility: hidden; }
+.invite-form .form-actions { grid-column: 1 / -1; }
+.invite-log { overflow-x: auto; }
+.venue-schedule .section-heading { flex-wrap: wrap; }
+.venue-schedule td, .venue-schedule th { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .bulk-player-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bulk-player-row label:last-of-type { grid-column: 1 / -1; }
+  .bulk-player-row button:disabled { display: none; }
+  .venue-schedule .table { table-layout: fixed; }
+  .venue-schedule .table :is(th, td) { padding: 8px 4px; font-size: 0.85rem; }
+}
+@media print {
+  body:has(.schedule-actions) :is(.app-header, .flashes, .page-description, .eyebrow),
+  .schedule-actions { display: none !important; }
+  body:has(.schedule-actions) :is(.app-main, .content-wrapper) {
+    display: block;
+    padding: 0;
+  }
+  body:has(.schedule-actions) :is(.venue-schedule, .page-header, .table) {
+    box-shadow: none;
+    border: none;
+    background: white;
+    color: black;
+  }
+  body:has(.schedule-actions) :is(h2, h3, td, th, td a) { color: black; }
+  .venue-schedule + .venue-schedule { break-before: page; }
+  .venue-schedule tr { break-inside: avoid; }
+}
+
 .league-player-picker label {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
 }
-.bulk-register-grid .multi-select,
 .league-player-picker select {
   width: 100%;
   min-height: 18rem;

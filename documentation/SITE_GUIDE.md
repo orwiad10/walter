@@ -1,7 +1,7 @@
 # Walter Site Guide
 
 **Complete page-by-page documentation**  
-Version 1.1 · 13 December 2026
+Version 1.2 · 13 December 2026
 
 ## About this guide
 
@@ -24,6 +24,11 @@ Completes pending registration with the emailed PIN. The token form supports ver
 ### Sign in and out — `/login`, `/logout`
 Sign in with the registered email and password. Failed attempts are security logged and may contribute to IP blocking. Sign out when using a shared device.
 
+### First sign-in for bulk-registered players — `/password-reset/code`
+Enter the email address your organizer used. Leave the password blank and choose **Login**. Walter sends a six-digit authentication code by email. Enter the code, choose and confirm your password, then choose **Reset Password**. Sign in with the new password. **Forgot your password?** also starts this process for accounts awaiting setup.
+
+Codes expire after 15 minutes by default or after five wrong attempts. You can request a replacement once per minute. Only the newest code works. Ask the organizer to check the email address if no code arrives.
+
 ### Password reset — `/password-reset`, `/password-reset/<token>`
 Request a reset email, then open its token page to set a replacement password. Tokens are time limited and single-purpose.
 
@@ -39,7 +44,7 @@ A settings action that permanently revokes one of the current user's keys. Exist
 Lists tournaments associated with the current player, including quick links to event details, rounds, standings, and deck submission.
 
 ### My leagues — `/my-leagues`
-Lists the leagues in which the current user participates and links to league standings and cube voting where applicable.
+Shows active memberships and links to standings and cube voting. Expand **Completed Leagues** at the bottom to review earlier seasons.
 
 ## 3. Tournament player pages
 
@@ -186,12 +191,12 @@ Choose **Enable linked seating** separately for each partner. Only the players s
 ## 8. League administration
 
 ### League list/create — `/admin/leagues`
-Lists all leagues and creates new standard or cube leagues.
+Create standard or cube leagues and manage active seasons. **Completed Leagues** at the bottom is collapsed by default. Expand it and choose **Manage** to view or reopen a league.
 
 ### League detail — `/admin/leagues/<id>`
 Manages members, linked tournaments, manual results, scoring, play dates, and cube-league administration.
 
-Use **Mark league complete** to close league changes and cube voting, including Discord voting. The league remains visible with its standings and history. Completion leaves individual tournaments and the scheduled end date intact. Completed leagues are excluded from new tournament choices. **Reopen league** restores editing and previously open ballots. Both actions post to the league detail page.
+Use **Mark league complete** to close league changes and cube voting, including Discord voting. The league moves to **Completed Leagues** with its standings and history intact. Completion leaves individual tournaments and the scheduled end date intact. Completed leagues are excluded from new tournament choices. **Reopen league** restores editing and previously open ballots. Both actions post to the league detail page.
 
 ### Delete league — `/admin/leagues/<id>/delete`
 Permanently removes the league subject to database constraints. Export or back up first.
@@ -218,7 +223,9 @@ Creates/lists vendors; `/admin/venues/vendors/<id>/update` edits an existing ven
 Creates/lists event artists; `/admin/venues/artists/<id>/update` edits an existing artist.
 
 ### Schedule — `/admin/schedule`
-Combined operational calendar for venues and tournaments. `/admin/schedule/export.csv` downloads it as CSV.
+Each venue has a separate schedule in start-time order. Choose a venue and select **View schedule** to print just that venue. You can also open a schedule from the venue page. Events without a venue appear under **No venue assigned**.
+
+Schedules include events with a start time until they finish or reach their estimated end. Passing the estimated end only removes the listing. Staff still complete the tournament separately. **Export CSV** downloads one venue. **Export all venues** includes the venue name for each event. Both `/admin/schedule` and `/admin/schedule/export.csv` accept `?venue_id=<id>` or `?venue_id=unassigned`.
 
 ### Lost-item update — `/admin/venues/<venue-id>/lost-and-found/<item-id>/update`
 Changes item status/details, such as marking an item claimed.
@@ -238,7 +245,11 @@ Shows account, roles/permissions, tournament associations, and administrative ac
 Creates a single player account administratively.
 
 ### Bulk register — `/admin/bulk-register`
-Imports multiple player records. Validate duplicates and malformed rows before confirming.
+Enter each new player’s first name, last name and email. Choose **Add player** for another row or **Remove** to discard one. Leave **Create accounts only** selected or choose an active tournament for everyone in the batch. Choose **Register players** to save.
+
+Each player needs a unique email. If a row is invalid, an address is already in use or the tournament lacks capacity, correct the form and resubmit the entire batch. No accounts are created until the batch passes validation. Add existing players through the tournament’s **Manage Players** page.
+
+The first sign-in triggers the email code. Organizers do not distribute passwords. Backups retain the requirement to set a password and omit live codes.
 
 ### Staff — `/admin/staff`
 Lists and manages staff assignments.
@@ -260,7 +271,7 @@ Default access for the tournament and administration controls follows the permis
 - **Administrators** have `venues.delete`, `users.revoke_api_keys` and `admin.unblacklist`. Key revocation requires user management and respects administrator and hidden-account restrictions. Unblocking requires IP blacklist access.
 
 ### Registration invites — `/admin/registration-invites`
-Creates and lists invite/passcodes for controlled account creation or event onboarding. `/admin/registration-invites/<id>/revoke` invalidates one.
+Enter the recipient’s email and optionally the name of the person who invited them in **Invited by**. The invite log shows that name separately from **Admin**, the account that sent the invitation. The inviter name stays in the log and is omitted from the email. Use `/admin/registration-invites/<id>/revoke` to invalidate an unused invitation.
 
 ## 11. Operations, safety, and auditing
 
